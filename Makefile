@@ -34,5 +34,5 @@ api-test:
 	cd api-core && ./mvnw test
 
 api-run: env
-	cd api-core && ./mvnw spring-boot:run
+	cd api-core && set -a && . ../.env && set +a && ./mvnw spring-boot:run
 

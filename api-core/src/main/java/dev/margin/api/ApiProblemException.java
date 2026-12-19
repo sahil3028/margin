@@ -54,4 +54,12 @@ public final class ApiProblemException extends RuntimeException {
     public static ApiProblemException conflict(String detail) {
         return new ApiProblemException(HttpStatus.CONFLICT, "Conflict", detail);
     }
+
+    public static ApiProblemException badGateway(String detail) {
+        return new ApiProblemException(HttpStatus.BAD_GATEWAY, "Bad Gateway", detail);
+    }
+
+    public static ApiProblemException serviceUnavailable(String detail) {
+        return new ApiProblemException(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", detail);
+    }
 }
