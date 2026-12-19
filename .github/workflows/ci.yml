@@ -149,6 +149,19 @@ jobs:
         uses: docker://semgrep/semgrep:1.190.0
         with:
           args: semgrep scan --error --metrics=off --config p/java --config p/python --config p/typescript --config p/security-audit .
+      
+      - name: Set up Java for Maven cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: api-core/pom.xml
+
+      - name: Populate local Maven cache for Trivy
+        working-directory: api-core
+        run: ./mvnw -B -ntp dependency:resolve
+
       - name: Trivy filesystem vulnerability and misconfiguration scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
