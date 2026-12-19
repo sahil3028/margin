@@ -1,0 +1,45 @@
+spring:
+  application:
+    name: api-core
+  datasource:
+    url: jdbc:postgresql://${PGBOUNCER_HOST:127.0.0.1}:${PGBOUNCER_PORT:6432}/${POSTGRES_DB:margin}?prepareThreshold=0
+    username: margin_app
+    password: ${MARGIN_APP_PASSWORD:local-dev-only-app-password}
+    hikari:
+      pool-name: margin-app-hikari
+      maximum-pool-size: ${HIKARI_MAX_POOL_SIZE:10}
+      minimum-idle: ${HIKARI_MIN_IDLE:2}
+      connection-timeout: 5000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+      leak-detection-threshold: 10000
+  flyway:
+    enabled: true
+    url: jdbc:postgresql://${POSTGRES_HOST:127.0.0.1}:${POSTGRES_PORT:5432}/${POSTGRES_DB:margin}
+    user: margin_migrator
+    password: ${MARGIN_MIGRATOR_PASSWORD:local-dev-only-migrator-password}
+    locations: classpath:db/migration
+    validate-on-migrate: true
+
+server:
+  port: ${API_PORT:8080}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: Margin API Core
+    description: Private review spaces data foundation
+
