@@ -2,7 +2,7 @@ SHELL := /bin/sh
 COMPOSE := docker compose
 COMPOSE_WITH_OBS := docker compose -f docker-compose.yml -f docker-compose.obs.yml
 
-.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run
+.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run
 
 env:
 	@test -f .env || cp .env.example .env
@@ -35,4 +35,13 @@ api-test:
 
 api-run: env
 	cd api-core && set -a && . ../.env && set +a && ./mvnw spring-boot:run
+
+ai-test:
+	cd ai-worker && uv run pytest -v
+
+ai-lint:
+	cd ai-worker && uv run ruff check . && uv run mypy app
+
+ai-run: env
+	cd ai-worker && set -a && . ../.env && set +a && uv run uvicorn app.api:app --host 0.0.0.0 --port "$${AI_WORKER_PORT:-8001}"
 

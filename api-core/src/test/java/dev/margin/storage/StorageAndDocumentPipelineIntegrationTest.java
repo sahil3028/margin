@@ -105,6 +105,7 @@ class StorageAndDocumentPipelineIntegrationTest extends AbstractApiIntegrationTe
         JsonNode job = objectMapper.readTree(queuedJob);
         assertThat(job.path("documentId").asText()).isEqualTo(solutionId);
         assertThat(job.path("repoId").asText()).isEqualTo(repoId);
+        assertThat(job.path("ownerId").asText()).isEqualTo(mentor.id());
         assertThat(job.path("visibility").asText()).isEqualTo("SOLUTION");
         assertThat(job.path("sha256Hex").asText()).isEqualTo(pdfSha);
         assertThat(job.path("attempt").asInt()).isZero();
@@ -209,7 +210,7 @@ class StorageAndDocumentPipelineIntegrationTest extends AbstractApiIntegrationTe
                                 + "\",\"password\":\"correct-horse-battery\"}"))
                 .andExpect(status().isCreated()).andReturn();
         JsonNode json = body(result);
-        return new Account(email, json.path("accessToken").asText());
+        return new Account(email, json.path("user").path("id").asText(), json.path("accessToken").asText());
     }
 
     private JsonNode body(MvcResult result) throws Exception {
@@ -243,6 +244,6 @@ class StorageAndDocumentPipelineIntegrationTest extends AbstractApiIntegrationTe
         return withExif.toByteArray();
     }
 
-    private record Account(String email, String accessToken) {
+    private record Account(String email, String id, String accessToken) {
     }
 }

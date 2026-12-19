@@ -1,0 +1,2 @@
+"""Repository-scoped retrieval primitives."""
+

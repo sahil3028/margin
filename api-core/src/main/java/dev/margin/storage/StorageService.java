@@ -288,7 +288,7 @@ public class StorageService {
 
         try {
             String payload = objectMapper.writeValueAsString(new IngestionJob(
-                    UUID.randomUUID(), document.id(), document.repoId(), document.objectKey(),
+                    UUID.randomUUID(), document.id(), document.repoId(), document.ownerId(), document.objectKey(),
                     document.originalFilename(), document.contentType(), document.visibility(),
                     document.sha256Hex(), 0, clock.instant()));
             redisTemplate.opsForList().rightPush(ingestionQueue, payload);
@@ -405,16 +405,20 @@ public class StorageService {
 
     private Optional<DocumentRecord> loadDocument(UUID repoId, UUID documentId) {
         return jdbcClient.sql("""
-                        SELECT id, repo_id, uploaded_by, object_key, original_filename, content_type,
-                               byte_size, sha256_hex, visibility, ingestion_status
-                        FROM repo_documents
-                        WHERE id = :documentId AND repo_id = :repoId
+                        SELECT document.id, document.repo_id, document.uploaded_by, repository.owner_id,
+                               document.object_key, document.original_filename, document.content_type,
+                               document.byte_size, document.sha256_hex, document.visibility,
+                               document.ingestion_status
+                        FROM repo_documents AS document
+                        JOIN repositories AS repository ON repository.id = document.repo_id
+                        WHERE document.id = :documentId AND document.repo_id = :repoId
                         """)
                 .param("documentId", documentId)
                 .param("repoId", repoId)
                 .query((rs, rowNum) -> new DocumentRecord(
                         rs.getObject("id", UUID.class), rs.getObject("repo_id", UUID.class),
                         rs.getObject("uploaded_by", UUID.class), rs.getString("object_key"),
+                        rs.getObject("owner_id", UUID.class),
                         rs.getString("original_filename"), rs.getString("content_type"),
                         rs.getLong("byte_size"), rs.getString("sha256_hex"),
                         DocumentVisibility.valueOf(rs.getString("visibility")), rs.getString("ingestion_status")))
@@ -595,6 +599,7 @@ public class StorageService {
     }
 
     private record DocumentRecord(UUID id, UUID repoId, UUID uploadedBy, String objectKey,
+                                  UUID ownerId,
                                   String originalFilename, String contentType, long byteSize,
                                   String sha256Hex, DocumentVisibility visibility, String ingestionStatus) {
     }
@@ -602,7 +607,7 @@ public class StorageService {
     private record VerifiedObject(String storedSha256, long storedByteSize) {
     }
 
-    private record IngestionJob(UUID jobId, UUID documentId, UUID repoId, String objectKey,
+    private record IngestionJob(UUID jobId, UUID documentId, UUID repoId, UUID ownerId, String objectKey,
                                 String originalFilename, String contentType, DocumentVisibility visibility,
                                 String sha256Hex, int attempt, Instant enqueuedAt) {
     }
