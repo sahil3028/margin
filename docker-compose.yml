@@ -114,6 +114,7 @@ services:
           fi
           sleep 2
         done
+        aws --endpoint-url "$${S3_ENDPOINT}" s3api put-bucket-cors --bucket "$${S3_BUCKET}" --cors-configuration '{"CORSRules":[{"AllowedOrigins":["http://localhost:3000","http://localhost:5173"],"AllowedMethods":["PUT","GET","HEAD"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3000}]}'
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY in .env}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY in .env}

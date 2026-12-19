@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #f6f5f1;
+  --surface: #fffefa;
+  --ink: #20211f;
+  --muted: #74756f;
+  --line: #e5e3dc;
+  --accent: #1e4538;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --font-sans: var(--font-inter);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--paper); }
+body { margin: 0; color: var(--ink); background: var(--paper); font-family: Arial, Helvetica, sans-serif; }
+button, input, textarea, select { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid #94b7a4; outline-offset: 2px; }
+.markdown-content h1, .markdown-content h2, .markdown-content h3 { margin: 1.35rem 0 .55rem; font-weight: 650; letter-spacing: -.025em; }
+.markdown-content h1 { font-size: 1.5rem; }
+.markdown-content h2 { font-size: 1.2rem; }
+.markdown-content p, .markdown-content ul, .markdown-content ol { margin: .75rem 0; line-height: 1.75; color: #454640; }
+.markdown-content ul, .markdown-content ol { padding-left: 1.35rem; }
+.markdown-content ul { list-style: disc; }
+.markdown-content ol { list-style: decimal; }
+.markdown-content blockquote { margin: 1rem 0; padding-left: 1rem; border-left: 2px solid #b2c3b7; color: var(--muted); }
+.markdown-content code { border-radius: .3rem; background: #f0efe9; padding: .12rem .32rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; }
+.markdown-content pre { overflow: auto; border-radius: .6rem; padding: 1rem; background: #242722; color: #f4f2eb; }

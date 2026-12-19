@@ -2,7 +2,7 @@ SHELL := /bin/sh
 COMPOSE := docker compose
 COMPOSE_WITH_OBS := docker compose -f docker-compose.yml -f docker-compose.obs.yml
 
-.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run evals-run bench-run
+.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run evals-run bench-run web-install web-dev web-build web-lint
 
 env:
 	@test -f .env || cp .env.example .env
@@ -50,4 +50,18 @@ evals-run: env
 
 bench-run: env
 	./benchmarks/run-benchmark.sh
+
+web-install:
+	cd web && npm install
+
+web-dev:
+	@test -f web/.env.local || cp web/.env.local.example web/.env.local
+	cd web && npm run dev
+
+web-build:
+	@test -f web/.env.local || cp web/.env.local.example web/.env.local
+	cd web && npm run build
+
+web-lint:
+	cd web && npm run lint
 

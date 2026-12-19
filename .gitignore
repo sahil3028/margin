@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!web/.env.local.example
 
 # Java / Maven
 target/
@@ -24,6 +25,7 @@ node_modules/
 .next/
 out/
 dist/
+*.tsbuildinfo
 
 # Editors and operating systems
 .DS_Store
