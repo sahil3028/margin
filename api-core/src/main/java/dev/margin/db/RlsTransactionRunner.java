@@ -7,6 +7,7 @@ import java.util.function.Supplier;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** Runs database work with transaction-local tenant context on the pooled runtime datasource. */
@@ -25,23 +26,48 @@ public class RlsTransactionRunner {
 
     public <T> T runAsUser(UUID userId, Supplier<T> action) {
         Objects.requireNonNull(userId, "userId must be present for tenant-scoped work");
-        return executeWithContext(userId.toString(), "", action);
+        return executeWithContext(userId.toString(), "", "", action);
     }
 
     public <T> T runAsStudentRagContext(UUID userId, Supplier<T> action) {
         Objects.requireNonNull(userId, "userId must be present for tenant-scoped work");
-        return executeWithContext(userId.toString(), "true", action);
+        return executeWithContext(userId.toString(), "true", "", action);
     }
 
     public <T> T runAsAnonymous(Supplier<T> action) {
-        return executeWithContext("", "", action);
+        return executeWithContext("", "", "", action);
     }
 
-    private <T> T executeWithContext(String userId, String studentRagContext, Supplier<T> action) {
+    /**
+     * Opens the narrowly scoped RLS path that can locate exactly one presented refresh-token hash.
+     * Call {@link #switchToUser(UUID)} after locking the token row before reading or mutating its family.
+     */
+    public <T> T runAsRefreshTokenHash(String tokenHash, Supplier<T> action) {
+        Objects.requireNonNull(tokenHash, "tokenHash must be present");
+        if (tokenHash.isBlank()) {
+            throw new IllegalArgumentException("tokenHash must not be blank");
+        }
+        return executeWithContext("", "", tokenHash, action);
+    }
+
+    /** Switches the current transaction from the token-hash lookup policy to the user's normal RLS scope. */
+    public void switchToUser(UUID userId) {
+        Objects.requireNonNull(userId, "userId must be present for tenant-scoped work");
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("A user RLS context can only be set inside an active transaction");
+        }
+        setLocal("app.current_user_id", userId.toString());
+        setLocal("app.student_rag_context", "");
+        setLocal("app.refresh_token_hash", "");
+    }
+
+    private <T> T executeWithContext(String userId, String studentRagContext,
+                                     String refreshTokenHash, Supplier<T> action) {
         Objects.requireNonNull(action, "action must be present");
         return transactionTemplate.execute(status -> {
             setLocal("app.current_user_id", userId);
             setLocal("app.student_rag_context", studentRagContext);
+            setLocal("app.refresh_token_hash", refreshTokenHash);
             if (userId.isEmpty() && !isCurrentUserUnset()) {
                 throw new IllegalStateException("Anonymous database context must fail closed");
             }

@@ -43,3 +43,17 @@ info:
     name: Margin API Core
     description: Private review spaces data foundation
 
+margin:
+  security:
+    jwt:
+      secret: ${JWT_SECRET}
+      issuer: ${JWT_ISSUER:margin-api}
+      access-ttl-seconds: ${JWT_ACCESS_TTL_SECONDS:900}
+    refresh:
+      ttl-days: ${REFRESH_TTL_DAYS:14}
+      cookie-name: ${REFRESH_COOKIE_NAME:margin_refresh_token}
+      cookie-secure: ${COOKIE_SECURE:false}
+      cookie-same-site: ${REFRESH_COOKIE_SAME_SITE:Lax}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+

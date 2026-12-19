@@ -2,6 +2,7 @@ package dev.margin.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.margin.AbstractApiIntegrationTest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -15,22 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 @SpringBootTest
-@Testcontainers
-class RlsIsolationIntegrationTest {
-
-    private static final String DATABASE = "margin";
-    private static final String BOOTSTRAP_USER = "margin_bootstrap";
-    private static final String BOOTSTRAP_PASSWORD = "bootstrap-test-password";
-    private static final String MIGRATOR_PASSWORD = "migrator-test-password";
-    private static final String APP_PASSWORD = "app-test-password";
+class RlsIsolationIntegrationTest extends AbstractApiIntegrationTest {
 
     private static final UUID MENTOR_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static final UUID STUDENT_A_ID = UUID.fromString("00000000-0000-0000-0000-000000000002");
@@ -40,29 +28,11 @@ class RlsIsolationIntegrationTest {
     private static final UUID THREAD_A_ID = UUID.fromString("20000000-0000-0000-0000-000000000001");
     private static final UUID THREAD_B_ID = UUID.fromString("20000000-0000-0000-0000-000000000002");
 
-    @Container
-    private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(
-            DockerImageName.parse("pgvector/pgvector:1.0.0-pg18"))
-            .withDatabaseName(DATABASE)
-            .withUsername(BOOTSTRAP_USER)
-            .withPassword(BOOTSTRAP_PASSWORD)
-            .withInitScript("db/test-init.sql");
-
     @Autowired
     private JdbcClient jdbcClient;
 
     @Autowired
     private RlsTransactionRunner rlsTransactionRunner;
-
-    @DynamicPropertySource
-    static void datasourceProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl() + "?prepareThreshold=0");
-        registry.add("spring.datasource.username", () -> "margin_app");
-        registry.add("spring.datasource.password", () -> APP_PASSWORD);
-        registry.add("spring.flyway.url", POSTGRES::getJdbcUrl);
-        registry.add("spring.flyway.user", () -> "margin_migrator");
-        registry.add("spring.flyway.password", () -> MIGRATOR_PASSWORD);
-    }
 
     private static void seedTenantFixtures() throws SQLException {
         try (Connection connection = DriverManager.getConnection(
