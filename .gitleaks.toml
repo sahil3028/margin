@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Only the three reviewed generic-api-key false-positive commits are ignored"
+commits = [
+  "25868ee562638f01c03a84d99d126c6fb8a54bc5",
+  "4de2cd3adaa9416f0840209ed83cd175667a71dd",
+  "6d3883cee14ac39aa3e82808a9fbb221975cdb72",
+]

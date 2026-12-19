@@ -47,8 +47,60 @@ jobs:
         run: uv sync --frozen
       - name: Start PostgreSQL, PgBouncer, Redis, and RustFS
         run: make infra-up && docker compose wait s3-bucket-init && make verify-infra
+      - name: Apply API schema migrations for the worker integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          migrations=(api-core/src/main/resources/db/migration/V*.sql)
+          if (( ${#migrations[@]} == 0 )); then
+            echo "No versioned API schema migrations were found." >&2
+            exit 1
+          fi
+          for migration in "${migrations[@]}"; do
+            echo "Applying ${migration} as margin_migrator"
+            docker compose exec -T postgres sh -ec \
+              'PGPASSWORD="$MARGIN_MIGRATOR_PASSWORD" exec psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U margin_migrator -d "$POSTGRES_DB"' \
+              < "${migration}"
+          done
+          docker compose exec -T postgres sh -ec \
+            'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+          DO $verify$
+          DECLARE
+            missing_tables TEXT[];
+          BEGIN
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_roles
+              WHERE rolname = 'margin_app' AND NOT rolsuper AND NOT rolbypassrls
+            ) THEN
+              RAISE EXCEPTION 'margin_app is missing or has unsafe role attributes';
+            END IF;
+
+            SELECT array_agg(required.table_name ORDER BY required.table_name)
+              INTO missing_tables
+            FROM unnest(ARRAY[
+              'users', 'refresh_tokens', 'repositories', 'repo_memberships', 'threads',
+              'messages', 'attachments', 'repo_documents', 'document_chunks',
+              'idempotency_keys', 'thread_ai_reviews'
+            ]::TEXT[]) AS required(table_name)
+            WHERE to_regclass('public.' || quote_ident(required.table_name)) IS NULL;
+
+            IF missing_tables IS NOT NULL THEN
+              RAISE EXCEPTION 'API schema migrations left tables missing: %', missing_tables;
+            END IF;
+
+            IF NOT has_table_privilege('margin_app', 'public.repositories', 'SELECT')
+               OR NOT has_table_privilege('margin_app', 'public.document_chunks', 'SELECT')
+               OR NOT has_table_privilege('margin_app', 'public.thread_ai_reviews', 'SELECT') THEN
+              RAISE EXCEPTION 'margin_app is missing required table privileges';
+            END IF;
+          END
+          $verify$;
+          SQL
       - name: Lint, type-check, and test
         working-directory: ai-worker
+        env:
+          AI_RUN_LIVE_INTEGRATION: "true"
         run: |
           uv run ruff check .
           uv run mypy app
