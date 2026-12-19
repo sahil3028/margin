@@ -67,6 +67,7 @@ public abstract class AbstractApiIntegrationTest {
         registry.add("spring.flyway.user", () -> "margin_migrator");
         registry.add("spring.flyway.password", () -> MIGRATOR_PASSWORD);
         registry.add("margin.security.jwt.secret", () -> TEST_JWT_SECRET);
+        registry.add("margin.ai.internal-secret", () -> "integration-ai-internal-secret");
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
         registry.add("margin.storage.endpoint", AbstractApiIntegrationTest::s3Endpoint);

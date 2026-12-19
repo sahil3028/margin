@@ -50,6 +50,22 @@ info:
 margin:
   redis:
     ingestion-queue: ${REDIS_INGESTION_QUEUE:margin:ingestion:queue}
+  ai:
+    base-url: ${AI_WORKER_URL:http://127.0.0.1:8001}
+    internal-secret: ${AI_INTERNAL_SECRET:}
+    connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:3000}
+    stream-timeout-ms: ${AI_STREAM_TIMEOUT_MS:60000}
+    circuit-breaker:
+      sliding-window-size: ${AI_CB_SLIDING_WINDOW_SIZE:10}
+      minimum-number-of-calls: ${AI_CB_MINIMUM_NUMBER_OF_CALLS:4}
+      failure-rate-threshold: ${AI_CB_FAILURE_RATE_THRESHOLD:50}
+      wait-duration-in-open-state-ms: ${AI_CB_WAIT_DURATION_OPEN_MS:15000}
+      permitted-calls-in-half-open-state: ${AI_CB_HALF_OPEN_PERMITTED_CALLS:2}
+  ratelimit:
+    ai:
+      enabled: ${AI_RATE_LIMIT_ENABLED:true}
+      capacity: ${AI_RATE_LIMIT_CAPACITY:20}
+      window-seconds: ${AI_RATE_LIMIT_WINDOW_SECONDS:60}
   storage:
     endpoint: ${S3_ENDPOINT:http://127.0.0.1:9000}
     public-endpoint: ${S3_PUBLIC_ENDPOINT:http://127.0.0.1:9000}
