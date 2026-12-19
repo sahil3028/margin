@@ -148,7 +148,7 @@ jobs:
       - name: Semgrep SAST
         uses: docker://semgrep/semgrep:1.190.0
         with:
-          args: scan --error --metrics=off --config p/java --config p/python --config p/typescript --config p/security-audit .
+          args: semgrep scan --error --metrics=off --config p/java --config p/python --config p/typescript --config p/security-audit .
       - name: Trivy filesystem vulnerability and misconfiguration scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
