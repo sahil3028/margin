@@ -1,6 +1,6 @@
 spring:
   application:
-    name: api-core
+    name: margin-api-core
   datasource:
     url: jdbc:postgresql://${PGBOUNCER_HOST:127.0.0.1}:${PGBOUNCER_PORT:6432}/${POSTGRES_DB:margin}?prepareThreshold=0
     username: margin_app
@@ -29,6 +29,20 @@ server:
   port: ${API_PORT:8080}
 
 management:
+  tracing:
+    sampling:
+      probability: ${OTEL_TRACING_SAMPLE_RATE:1.0}
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318}/v1/traces
+          timeout: 1s
+        schedule-delay: 5s
+  otlp:
+    metrics:
+      export:
+        enabled: false
   endpoints:
     web:
       exposure:

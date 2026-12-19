@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     ai_worker_port: int = 8001
     enable_ingestion_worker: bool = True
     ai_run_live_integration: bool = True
+    otel_enabled: bool = False
+    otel_exporter_otlp_endpoint: str = "http://127.0.0.1:4318"
     s3_max_document_bytes: int = 26_214_400
     s3_max_stream_image_bytes: int = 4_194_304
     ingestion_batch_size: int = 32

@@ -11,11 +11,13 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from app.embeddings import EmbeddingProvider
+from app.telemetry import get_tracer
 
 SearchMode = Literal["MENTOR", "STUDENT"]
 SearchStrategy = Literal["hybrid", "vector_only"]
 REVIEWER_ROLES = {"OWNER", "REVIEWER"}
 STUDENT_AI_MODES = {"OFF", "CONCEPTS_ONLY", "SOCRATIC_HINTS", "FULL_REVIEW"}
+TRACER = get_tracer()
 
 
 class RAGAccessError(Exception):
@@ -68,50 +70,59 @@ class HybridRetriever:
         if search_strategy not in {"hybrid", "vector_only"}:
             raise RAGAccessError(400, "searchStrategy must be hybrid or vector_only")
         limit = max(1, min(int(top_k), 20))
-        query_vector = await self._embeddings.embed_query(query)
+        with TRACER.start_as_current_span("rag.embed_query"):
+            query_vector = await self._embeddings.embed_query(query)
         vector_literal = _halfvec_literal(query_vector)
-        async with self._pool.connection() as conn, conn.transaction():
-            async with conn.cursor() as cursor:
-                await cursor.execute(
-                    "SELECT set_config('app.current_user_id', %s, true)",
-                    (str(actor_user_id),),
-                )
-                actual_ai_mode = await _require_repo_access(cursor, repo_id, actor_user_id, mode)
-                if (
-                    mode == "STUDENT"
-                    and student_ai_mode is not None
-                    and student_ai_mode != actual_ai_mode
-                ):
-                    raise RAGAccessError(409, "studentAiMode does not match the repository policy.")
-                student_rag = mode == "STUDENT" and actual_ai_mode in {
-                    "SOCRATIC_HINTS",
-                    "FULL_REVIEW",
-                }
-                await cursor.execute(
-                    "SELECT set_config('app.student_rag_context', %s, true)",
-                    ("true" if student_rag else "",),
-                )
-                await cursor.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
-                if search_strategy == "vector_only":
+        with TRACER.start_as_current_span("rag.phase1_rls_hybrid_search") as span:
+            span.set_attribute("margin.rag.mode", mode)
+            span.set_attribute("margin.rag.strategy", search_strategy)
+            span.set_attribute("margin.rag.repo_id", str(repo_id))
+            async with self._pool.connection() as conn, conn.transaction():
+                async with conn.cursor() as cursor:
                     await cursor.execute(
-                        VECTOR_ONLY_SQL,
-                        (vector_literal, str(repo_id), vector_literal, limit),
+                        "SELECT set_config('app.current_user_id', %s, true)",
+                        (str(actor_user_id),),
                     )
-                else:
+                    actual_ai_mode = await _require_repo_access(
+                        cursor, repo_id, actor_user_id, mode
+                    )
+                    if (
+                        mode == "STUDENT"
+                        and student_ai_mode is not None
+                        and student_ai_mode != actual_ai_mode
+                    ):
+                        raise RAGAccessError(
+                            409, "studentAiMode does not match the repository policy."
+                        )
+                    student_rag = mode == "STUDENT" and actual_ai_mode in {
+                        "SOCRATIC_HINTS",
+                        "FULL_REVIEW",
+                    }
                     await cursor.execute(
-                        HYBRID_RRF_SQL,
-                        (
-                            vector_literal,
-                            str(repo_id),
-                            vector_literal,
-                            query,
-                            str(repo_id),
-                            query,
-                            limit,
-                        ),
+                        "SELECT set_config('app.student_rag_context', %s, true)",
+                        ("true" if student_rag else "",),
                     )
-                rows = await cursor.fetchall()
-                return [_map_chunk(row) for row in rows]
+                    await cursor.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+                    if search_strategy == "vector_only":
+                        await cursor.execute(
+                            VECTOR_ONLY_SQL,
+                            (vector_literal, str(repo_id), vector_literal, limit),
+                        )
+                    else:
+                        await cursor.execute(
+                            HYBRID_RRF_SQL,
+                            (
+                                vector_literal,
+                                str(repo_id),
+                                vector_literal,
+                                query,
+                                str(repo_id),
+                                query,
+                                limit,
+                            ),
+                        )
+                    rows = await cursor.fetchall()
+                    return [_map_chunk(row) for row in rows]
 
     async def retrieve_in_transaction(
         self,
@@ -273,4 +284,3 @@ LEFT JOIN repo_documents AS document ON document.id = chunk.document_id
 ORDER BY fused.rrf_score DESC, chunk.id
 LIMIT %s
 """
-

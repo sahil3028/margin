@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import json
 import logging
+import os
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -42,12 +43,14 @@ from app.rag.retriever import (
     RetrievedChunk,
     SearchStrategy,
 )
+from app.telemetry import configure_telemetry, get_tracer
 from app.worker import IngestionWorker
 
 LOGGER = logging.getLogger(__name__)
 ACTIVE_SSE = Gauge("margin_ai_active_sse_streams", "Active Margin SSE response streams")
 RETRIEVAL_SECONDS = Histogram("margin_rag_retrieval_seconds", "RAG embedding plus retrieval time")
 LLM_SECONDS = Histogram("margin_llm_stream_seconds", "LLM streaming duration")
+TRACER = get_tracer()
 
 
 def _to_camel(value: str) -> str:
@@ -192,6 +195,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", "X-Internal-Secret", "traceparent"],
     )
+    telemetry_enabled = (
+        settings.otel_enabled
+        if settings is not None
+        else os.getenv("OTEL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    telemetry_endpoint = (
+        settings.otel_exporter_otlp_endpoint
+        if settings is not None
+        else os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+    )
+    configure_telemetry(
+        application,
+        enabled=telemetry_enabled,
+        endpoint=telemetry_endpoint,
+    )
 
     @application.get("/health")
     async def health() -> dict[str, object]:
@@ -269,9 +287,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         prepared = await _prepare_student_stream(runtime, payload)
         if is_prompt_injection(payload.question):
             record_injection_attempt(str(payload.actor_user_id), str(payload.repo_id))
-            safe_sources = student_safe_sources([chunk.source_event() for chunk in prepared.sources])
+            safe_sources = student_safe_sources(
+                [chunk.source_event() for chunk in prepared.sources]
+            )
             return StreamingResponse(
-                _refusal_stream(safe_sources), media_type="text/event-stream", headers=_sse_headers()
+                _refusal_stream(safe_sources),
+                media_type="text/event-stream",
+                headers=_sse_headers(),
             )
         return _stream_response(runtime, prepared)
 
@@ -279,107 +301,125 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 async def _prepare_mentor_stream(runtime: Runtime, payload: MentorReviewRequest) -> PreparedStream:
-    query_vector = await runtime.embeddings.embed_query(payload.prompt)
-    async with runtime.pool.connection() as conn:
-        async with conn.transaction():
-            await set_rls_context(conn, str(payload.actor_user_id))
-            async with conn.cursor() as cursor:
-                await cursor.execute(
-                    """
-                    SELECT repository.title, repository.task_prompt, repository.constraints_markdown,
-                           repository.student_ai_mode, membership.role
-                    FROM repositories AS repository
-                    JOIN repo_memberships AS membership
-                      ON membership.repo_id = repository.id AND membership.user_id = %s
-                    WHERE repository.id = %s
-                    """,
-                    (str(payload.actor_user_id), str(payload.repo_id)),
-                )
-                repo = await cursor.fetchone()
-                if repo is None:
-                    raise HTTPException(status_code=404, detail="Repository not found.")
-                if repo["role"] not in {"OWNER", "REVIEWER"}:
-                    raise HTTPException(status_code=403, detail="OWNER or REVIEWER membership is required.")
+    with TRACER.start_as_current_span("rag.embed_query"):
+        query_vector = await runtime.embeddings.embed_query(payload.prompt)
+    with TRACER.start_as_current_span("rag.phase1_rls_hybrid_search") as span:
+        span.set_attribute("margin.rag.mode", "MENTOR")
+        span.set_attribute("margin.rag.repo_id", str(payload.repo_id))
+        async with runtime.pool.connection() as conn:
+            async with conn.transaction():
+                await set_rls_context(conn, str(payload.actor_user_id))
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        """
+                        SELECT repository.title, repository.task_prompt, repository.constraints_markdown,
+                               repository.student_ai_mode, membership.role
+                        FROM repositories AS repository
+                        JOIN repo_memberships AS membership
+                          ON membership.repo_id = repository.id AND membership.user_id = %s
+                        WHERE repository.id = %s
+                        """,
+                        (str(payload.actor_user_id), str(payload.repo_id)),
+                    )
+                    repo = await cursor.fetchone()
+                    if repo is None:
+                        raise HTTPException(status_code=404, detail="Repository not found.")
+                    if repo["role"] not in {"OWNER", "REVIEWER"}:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="OWNER or REVIEWER membership is required.",
+                        )
 
-                await cursor.execute(
-                    """
-                    SELECT id, repo_id, student_id, status
-                    FROM threads WHERE id = %s AND repo_id = %s
-                    """,
-                    (str(payload.thread_id), str(payload.repo_id)),
-                )
-                thread = await cursor.fetchone()
-                if thread is None:
-                    raise HTTPException(status_code=404, detail="Thread not found.")
+                    await cursor.execute(
+                        """
+                        SELECT id, repo_id, student_id, status
+                        FROM threads WHERE id = %s AND repo_id = %s
+                        """,
+                        (str(payload.thread_id), str(payload.repo_id)),
+                    )
+                    thread = await cursor.fetchone()
+                    if thread is None:
+                        raise HTTPException(status_code=404, detail="Thread not found.")
 
-                history = await _load_history(cursor, payload.thread_id, 15)
-                images = await _load_image_object_keys(cursor, payload.thread_id, 4)
-                sources = await runtime.retriever.retrieve_in_transaction(
-                    conn,
-                    repo_id=payload.repo_id,
-                    actor_user_id=payload.actor_user_id,
-                    query=payload.prompt,
-                    query_vector=query_vector,
-                    mode="MENTOR",
-                    student_ai_mode=repo["student_ai_mode"],
-                )
-                prompt = _build_mentor_prompt(repo, history, sources, payload.prompt)
-                return PreparedStream(
-                    payload.actor_user_id,
-                    payload.repo_id,
-                    payload.thread_id,
-                    MENTOR_SYSTEM_INSTRUCTION,
-                    prompt,
-                    sources,
-                    history,
-                    images if payload.include_images else [],
-                    "AI_MENTOR_DRAFT" if payload.save_draft else None,
-                )
+                    history = await _load_history(cursor, payload.thread_id, 15)
+                    images = await _load_image_object_keys(cursor, payload.thread_id, 4)
+                    sources = await runtime.retriever.retrieve_in_transaction(
+                        conn,
+                        repo_id=payload.repo_id,
+                        actor_user_id=payload.actor_user_id,
+                        query=payload.prompt,
+                        query_vector=query_vector,
+                        mode="MENTOR",
+                        student_ai_mode=repo["student_ai_mode"],
+                    )
+                    prompt = _build_mentor_prompt(repo, history, sources, payload.prompt)
+                    return PreparedStream(
+                        payload.actor_user_id,
+                        payload.repo_id,
+                        payload.thread_id,
+                        MENTOR_SYSTEM_INSTRUCTION,
+                        prompt,
+                        sources,
+                        history,
+                        images if payload.include_images else [],
+                        "AI_MENTOR_DRAFT" if payload.save_draft else None,
+                    )
 
 
-async def _prepare_student_stream(runtime: Runtime, payload: StudentHelperRequest) -> PreparedStream:
-    query_vector = await runtime.embeddings.embed_query(payload.question)
-    async with runtime.pool.connection() as conn:
-        async with conn.transaction():
-            await set_rls_context(conn, str(payload.actor_user_id))
-            async with conn.cursor() as cursor:
-                await cursor.execute(
-                    """
-                    SELECT thread.id, thread.repo_id, thread.student_id, repository.student_ai_mode
-                    FROM threads AS thread
-                    JOIN repositories AS repository ON repository.id = thread.repo_id
-                    WHERE thread.id = %s AND thread.repo_id = %s
-                    """,
-                    (str(payload.thread_id), str(payload.repo_id)),
-                )
-                thread = await cursor.fetchone()
-                if thread is None or thread["student_id"] != payload.actor_user_id:
-                    raise HTTPException(status_code=404, detail="Thread not found.")
-                student_ai_mode = thread["student_ai_mode"]
-                if student_ai_mode == "OFF":
-                    raise HTTPException(status_code=403, detail="Student AI help is disabled for this repository.")
-                history = await _load_history(cursor, payload.thread_id, 15)
-                sources = await runtime.retriever.retrieve_in_transaction(
-                    conn,
-                    repo_id=payload.repo_id,
-                    actor_user_id=payload.actor_user_id,
-                    query=payload.question,
-                    query_vector=query_vector,
-                    mode="STUDENT",
-                    student_ai_mode=student_ai_mode,
-                )
-                prompt = _build_student_prompt(history, sources, payload.question, student_ai_mode)
-                return PreparedStream(
-                    payload.actor_user_id,
-                    payload.repo_id,
-                    payload.thread_id,
-                    STUDENT_SYSTEM_INSTRUCTION,
-                    prompt,
-                    sources,
-                    history,
-                    [],
-                    "AI_STUDENT_HELPER" if payload.persist_reply else None,
-                )
+async def _prepare_student_stream(
+    runtime: Runtime, payload: StudentHelperRequest
+) -> PreparedStream:
+    with TRACER.start_as_current_span("rag.embed_query"):
+        query_vector = await runtime.embeddings.embed_query(payload.question)
+    with TRACER.start_as_current_span("rag.phase1_rls_hybrid_search") as span:
+        span.set_attribute("margin.rag.mode", "STUDENT")
+        span.set_attribute("margin.rag.repo_id", str(payload.repo_id))
+        async with runtime.pool.connection() as conn:
+            async with conn.transaction():
+                await set_rls_context(conn, str(payload.actor_user_id))
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        """
+                        SELECT thread.id, thread.repo_id, thread.student_id, repository.student_ai_mode
+                        FROM threads AS thread
+                        JOIN repositories AS repository ON repository.id = thread.repo_id
+                        WHERE thread.id = %s AND thread.repo_id = %s
+                        """,
+                        (str(payload.thread_id), str(payload.repo_id)),
+                    )
+                    thread = await cursor.fetchone()
+                    if thread is None or thread["student_id"] != payload.actor_user_id:
+                        raise HTTPException(status_code=404, detail="Thread not found.")
+                    student_ai_mode = thread["student_ai_mode"]
+                    if student_ai_mode == "OFF":
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Student AI help is disabled for this repository.",
+                        )
+                    history = await _load_history(cursor, payload.thread_id, 15)
+                    sources = await runtime.retriever.retrieve_in_transaction(
+                        conn,
+                        repo_id=payload.repo_id,
+                        actor_user_id=payload.actor_user_id,
+                        query=payload.question,
+                        query_vector=query_vector,
+                        mode="STUDENT",
+                        student_ai_mode=student_ai_mode,
+                    )
+                    prompt = _build_student_prompt(
+                        history, sources, payload.question, student_ai_mode
+                    )
+                    return PreparedStream(
+                        payload.actor_user_id,
+                        payload.repo_id,
+                        payload.thread_id,
+                        STUDENT_SYSTEM_INSTRUCTION,
+                        prompt,
+                        sources,
+                        history,
+                        [],
+                        "AI_STUDENT_HELPER" if payload.persist_reply else None,
+                    )
 
 
 async def _load_history(cursor: Any, thread_id: UUID, limit: int) -> list[dict[str, Any]]:
@@ -398,7 +438,9 @@ async def _load_history(cursor: Any, thread_id: UUID, limit: int) -> list[dict[s
     return list(reversed(rows))
 
 
-async def _load_image_object_keys(cursor: Any, thread_id: UUID, limit: int) -> list[tuple[str, str]]:
+async def _load_image_object_keys(
+    cursor: Any, thread_id: UUID, limit: int
+) -> list[tuple[str, str]]:
     await cursor.execute(
         """
         SELECT attachment.object_key, attachment.content_type
@@ -415,7 +457,10 @@ async def _load_image_object_keys(cursor: Any, thread_id: UUID, limit: int) -> l
 
 
 def _build_mentor_prompt(
-    repo: dict[str, Any], history: list[dict[str, Any]], chunks: Sequence[RetrievedChunk], prompt: str
+    repo: dict[str, Any],
+    history: list[dict[str, Any]],
+    chunks: Sequence[RetrievedChunk],
+    prompt: str,
 ) -> str:
     context = [
         f"Repository: {untrusted_xml('filename', str(repo['title']))}",
@@ -463,8 +508,7 @@ def _build_student_prompt(
 def _history_prompt(history: list[dict[str, Any]], *, student_submission: bool) -> list[str]:
     tag = "student_submission" if student_submission else "student_question"
     return [
-        f"Conversation message ({item['sender_type']}): "
-        + untrusted_xml(tag, str(item["body"]))
+        f"Conversation message ({item['sender_type']}): " + untrusted_xml(tag, str(item["body"]))
         for item in history
     ]
 
@@ -475,7 +519,9 @@ def _source_prompt(chunks: Sequence[RetrievedChunk], *, include_rubric: bool) ->
         if chunk.visibility == "RUBRIC" and not include_rubric:
             continue
         label = "Rubric Guidance" if chunk.visibility == "RUBRIC" else chunk.source_filename
-        metadata = f"[SOURCE visibility={chunk.visibility} chunk={chunk.id} page={chunk.page_number}]\n"
+        metadata = (
+            f"[SOURCE visibility={chunk.visibility} chunk={chunk.id} page={chunk.page_number}]\n"
+        )
         metadata += "Filename: " + untrusted_xml("filename", label)
         source_blocks.append(metadata + "\n" + untrusted_xml("source_excerpt", chunk.content))
     return source_blocks
@@ -630,4 +676,3 @@ def _sse_headers() -> dict[str, str]:
 
 
 app = create_app()
-

@@ -11,6 +11,9 @@ from typing import Any, Protocol
 
 from app.config import Settings
 from app.guardrails import untrusted_xml
+from app.telemetry import get_tracer
+
+TRACER = get_tracer()
 
 
 class LlmClient(Protocol):
@@ -38,17 +41,19 @@ class MockLlmClient:
         prompt: str,
         images: Sequence[tuple[bytes, str]] = (),
     ) -> AsyncIterator[str]:
-        del images
-        if "student learning assistant" in system_instruction:
-            response = self._student_answer(prompt)
-        else:
-            response = self._mentor_answer(prompt)
-        chunks = self._split_for_stream(response)
-        delay = self._latency_seconds / max(len(chunks), 1)
-        for chunk in chunks:
-            if delay:
-                await asyncio.sleep(delay)
-            yield chunk
+        with TRACER.start_as_current_span("llm.phase2_stream_response") as span:
+            span.set_attribute("margin.llm.provider", "mock")
+            del images
+            if "student learning assistant" in system_instruction:
+                response = self._student_answer(prompt)
+            else:
+                response = self._mentor_answer(prompt)
+            chunks = self._split_for_stream(response)
+            delay = self._latency_seconds / max(len(chunks), 1)
+            for chunk in chunks:
+                if delay:
+                    await asyncio.sleep(delay)
+                yield chunk
 
     async def describe_image(self, image_bytes: bytes, mime_type: str, filename: str) -> str:
         from app.ingestion.parsers import image_dimensions
@@ -126,26 +131,31 @@ class GeminiLlmClient:
     ) -> AsyncIterator[str]:
         from google.genai import types
 
-        contents: list[Any] = [prompt]
-        contents.extend(types.Part.from_bytes(data=content, mime_type=mime) for content, mime in images)
-        for attempt in range(4):
-            emitted = False
-            try:
-                stream = await self._client.aio.models.generate_content_stream(
-                    model=self._settings.gemini_chat_model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(system_instruction=system_instruction),
-                )
-                async for response in stream:
-                    text = response.text
-                    if text:
-                        emitted = True
-                        yield text
-                return
-            except Exception as exc:
-                if emitted or attempt == 3 or not _is_retryable(exc):
-                    raise
-                await asyncio.sleep(min(0.25 * (2**attempt) + random.random() * 0.25, 4.0))
+        with TRACER.start_as_current_span("llm.phase2_stream_response") as span:
+            span.set_attribute("margin.llm.provider", "gemini")
+            span.set_attribute("gen_ai.request.model", self._settings.gemini_chat_model)
+            contents: list[Any] = [prompt]
+            contents.extend(
+                types.Part.from_bytes(data=content, mime_type=mime) for content, mime in images
+            )
+            for attempt in range(4):
+                emitted = False
+                try:
+                    stream = await self._client.aio.models.generate_content_stream(
+                        model=self._settings.gemini_chat_model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(system_instruction=system_instruction),
+                    )
+                    async for response in stream:
+                        text = response.text
+                        if text:
+                            emitted = True
+                            yield text
+                    return
+                except Exception as exc:
+                    if emitted or attempt == 3 or not _is_retryable(exc):
+                        raise
+                    await asyncio.sleep(min(0.25 * (2**attempt) + random.random() * 0.25, 4.0))
 
     async def describe_image(self, image_bytes: bytes, mime_type: str, filename: str) -> str:
         from google.genai import types
@@ -166,7 +176,10 @@ class GeminiLlmClient:
                         )
                     ),
                 )
-                return response.text or "The reference image contains no readable or describable content."
+                return (
+                    response.text
+                    or "The reference image contains no readable or describable content."
+                )
             except Exception as exc:
                 if attempt == 3 or not _is_retryable(exc):
                     raise
@@ -193,4 +206,3 @@ def _is_retryable(error: BaseException) -> bool:
         return status_code == 429 or status_code in {500, 502, 503, 504}
     except (TypeError, ValueError):
         return isinstance(error, (TimeoutError, ConnectionError))
-

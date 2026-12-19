@@ -1,0 +1,112 @@
+{
+  "annotations": { "list": [] },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "hikaricp_connections_active{job=\"margin-api-core\"}", "legendFormat": "active", "refId": "A" },
+        { "expr": "hikaricp_connections_idle{job=\"margin-api-core\"}", "legendFormat": "idle", "refId": "B" },
+        { "expr": "hikaricp_connections_pending{job=\"margin-api-core\"}", "legendFormat": "pending", "refId": "C" },
+        { "expr": "hikaricp_connections_max{job=\"margin-api-core\"}", "legendFormat": "max", "refId": "D" }
+      ],
+      "title": "HikariCP Connections",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "single" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(hikaricp_connections_acquire_seconds_bucket{job=\"margin-api-core\"}[5m])))", "legendFormat": "p95 acquire", "refId": "A" }
+      ],
+      "title": "HikariCP Acquire Time p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "id": 3,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "resilience4j_circuitbreaker_state{name=\"ai-worker\"}", "legendFormat": "state {{state}}", "refId": "A" },
+        { "expr": "sum by (kind) (rate(resilience4j_circuitbreaker_calls_seconds_count{name=\"ai-worker\"}[5m]))", "legendFormat": "calls/sec {{kind}}", "refId": "B" }
+      ],
+      "title": "AI Worker Circuit Breaker and Calls",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "id": 4,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "sum by (uri, method) (rate(http_server_requests_seconds_count{job=\"margin-api-core\"}[5m]))", "legendFormat": "{{method}} {{uri}} req/sec", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"margin-api-core\"}[5m])))", "legendFormat": "p95 latency", "refId": "B" }
+      ],
+      "title": "API Request Rate and p95 Latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "id": 5,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "single" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(margin_rag_retrieval_seconds_bucket{job=\"margin-ai-worker\"}[5m])))", "legendFormat": "p95 retrieval", "refId": "A" },
+        { "expr": "rate(margin_rag_retrieval_seconds_count{job=\"margin-ai-worker\"}[5m])", "legendFormat": "retrievals/sec", "refId": "B" }
+      ],
+      "title": "AI Worker RAG Retrieval Latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "id": 6,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "sum by (outcome) (rate(margin_ingestion_jobs_total{job=\"margin-ai-worker\",outcome=\"ready\"}[5m]))", "legendFormat": "processed", "refId": "A" },
+        { "expr": "sum by (outcome) (rate(margin_ingestion_jobs_total{job=\"margin-ai-worker\",outcome=\"failed\"}[5m]))", "legendFormat": "failed", "refId": "B" },
+        { "expr": "sum by (outcome) (rate(margin_ingestion_jobs_total{job=\"margin-ai-worker\",outcome=\"dlq\"}[5m]))", "legendFormat": "DLQ", "refId": "C" }
+      ],
+      "title": "Ingestion Jobs",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 24 },
+      "id": 7,
+      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "targets": [
+        { "expr": "margin_ai_active_sse_streams{job=\"margin-ai-worker\"}", "legendFormat": "active SSE streams", "refId": "A" }
+      ],
+      "title": "Active SSE Streams",
+      "type": "stat"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "tags": ["margin", "api-core", "ai-worker"],
+  "templating": { "list": [] },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Margin Overview",
+  "uid": "margin-overview",
+  "version": 1
+}

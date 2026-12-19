@@ -15,6 +15,9 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+evals/results/latest-eval-report.json
+benchmarks/results/k6-summary.json
+benchmarks/results/latest-benchmark.json
 
 # Node / Next.js
 node_modules/

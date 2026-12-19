@@ -27,6 +27,18 @@ public record W3cTraceContext(String traceparent, String traceId) {
         return new W3cTraceContext("00-" + traceId + "-" + spanId + "-01", traceId);
     }
 
+    public static W3cTraceContext fromSpan(String traceId, String spanId, boolean sampled) {
+        if (traceId == null || spanId == null || !traceId.matches("[0-9a-fA-F]{32}")
+                || !spanId.matches("[0-9a-fA-F]{16}") || isZero(traceId) || isZero(spanId)) {
+            return null;
+        }
+        String normalizedTraceId = traceId.toLowerCase(Locale.ROOT);
+        String normalizedSpanId = spanId.toLowerCase(Locale.ROOT);
+        return new W3cTraceContext(
+                "00-" + normalizedTraceId + "-" + normalizedSpanId + (sampled ? "-01" : "-00"),
+                normalizedTraceId);
+    }
+
     private static boolean isZero(String value) {
         return value.chars().allMatch(character -> character == '0');
     }

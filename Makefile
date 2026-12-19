@@ -2,7 +2,7 @@ SHELL := /bin/sh
 COMPOSE := docker compose
 COMPOSE_WITH_OBS := docker compose -f docker-compose.yml -f docker-compose.obs.yml
 
-.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run
+.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run evals-run bench-run
 
 env:
 	@test -f .env || cp .env.example .env
@@ -44,4 +44,10 @@ ai-lint:
 
 ai-run: env
 	cd ai-worker && set -a && . ../.env && set +a && uv run uvicorn app.api:app --host 0.0.0.0 --port "$${AI_WORKER_PORT:-8001}"
+
+evals-run: env
+	cd ai-worker && set -a && . ../.env && set +a && uv run python ../evals/run_evals.py
+
+bench-run: env
+	./benchmarks/run-benchmark.sh
 

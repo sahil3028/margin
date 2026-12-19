@@ -25,6 +25,8 @@ import dev.margin.ratelimit.AiRateLimiter;
 import dev.margin.ratelimit.RateLimitDecision;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
@@ -52,22 +54,34 @@ public class AiGatewayClient {
     private final HttpClient httpClient;
     private final ExecutorService executor;
     private final ObjectMapper objectMapper;
+    private final Tracer tracer;
 
     public AiGatewayClient(AiGatewayProperties properties,
                            AiRateLimiter rateLimiter,
                            CircuitBreakerRegistry registry,
                            HttpClient httpClient,
                            @Qualifier("aiGatewayVirtualExecutor") ExecutorService executor,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           Tracer tracer) {
         this.properties = properties;
         this.rateLimiter = rateLimiter;
         this.circuitBreaker = registry.circuitBreaker("ai-worker");
         this.httpClient = httpClient;
         this.executor = executor;
         this.objectMapper = objectMapper;
+        this.tracer = tracer;
     }
 
     public W3cTraceContext traceContext(String incomingTraceparent) {
+        Span currentSpan = tracer.currentSpan();
+        if (currentSpan != null && !currentSpan.isNoop()) {
+            io.micrometer.tracing.TraceContext context = currentSpan.context();
+            W3cTraceContext active = W3cTraceContext.fromSpan(
+                    context.traceId(), context.spanId(), Boolean.TRUE.equals(context.sampled()));
+            if (active != null) {
+                return active;
+            }
+        }
         return W3cTraceContext.from(incomingTraceparent);
     }
 
@@ -96,7 +110,11 @@ public class AiGatewayClient {
     }
 
     public CompletableFuture<ResponseEntity<?>> postJson(
-            String path, Map<String, Object> payload, String requestPath, AiGatewayCall call) {
+            String path,
+            Map<String, Object> payload,
+            String requestPath,
+            AiGatewayCall call,
+            boolean studentProjection) {
         HttpRequest request;
         try {
             request = buildRequest(path, payload, call);
@@ -106,7 +124,8 @@ public class AiGatewayClient {
         }
 
         try {
-            return CompletableFuture.supplyAsync(() -> sendJson(request, requestPath, call), executor);
+            return CompletableFuture.supplyAsync(
+                    () -> sendJson(request, requestPath, call, studentProjection), executor);
         } catch (RuntimeException exception) {
             call.releasePermission();
             throw ApiProblemException.serviceUnavailable(UNAVAILABLE_DETAIL);
@@ -157,7 +176,8 @@ public class AiGatewayClient {
         return emitter;
     }
 
-    private ResponseEntity<?> sendJson(HttpRequest request, String requestPath, AiGatewayCall call) {
+    private ResponseEntity<?> sendJson(
+            HttpRequest request, String requestPath, AiGatewayCall call, boolean studentProjection) {
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             int status = response.statusCode();
@@ -174,6 +194,9 @@ public class AiGatewayClient {
 
             try {
                 JsonNode body = objectMapper.readTree(response.body());
+                if (studentProjection) {
+                    redactNonStudentSafeChunks(body);
+                }
                 call.onSuccess();
                 return ResponseEntity.status(status)
                         .headers(call.responseHeaders())
@@ -194,6 +217,24 @@ public class AiGatewayClient {
             return problem(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable",
                     UNAVAILABLE_DETAIL, requestPath, call.responseHeaders());
         }
+    }
+
+    private void redactNonStudentSafeChunks(JsonNode response) {
+        if (!(response instanceof tools.jackson.databind.node.ObjectNode objectNode)) {
+            return;
+        }
+        JsonNode chunks = objectNode.get("chunks");
+        if (!(chunks instanceof tools.jackson.databind.node.ArrayNode arrayNode)) {
+            return;
+        }
+        tools.jackson.databind.node.ArrayNode studentSafe = objectMapper.createArrayNode();
+        for (JsonNode chunk : arrayNode) {
+            JsonNode visibility = chunk.get("visibility");
+            if (visibility != null && "STUDENT_SAFE".equals(visibility.asString())) {
+                studentSafe.add(chunk);
+            }
+        }
+        objectNode.set("chunks", studentSafe);
     }
 
     private void proxyStream(HttpRequest request,

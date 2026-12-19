@@ -60,6 +60,7 @@ public abstract class AbstractApiIntegrationTest {
 
     @DynamicPropertySource
     protected static void sharedDatabaseProperties(DynamicPropertyRegistry registry) {
+        registry.add("management.opentelemetry.enabled", () -> false);
         registry.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl() + "?prepareThreshold=0");
         registry.add("spring.datasource.username", () -> "margin_app");
         registry.add("spring.datasource.password", () -> APP_PASSWORD);

@@ -30,9 +30,17 @@ from app.embeddings import EmbeddingProvider
 from app.ingestion.chunker import chunk_pages
 from app.ingestion.parsers import ParsedDocument, PermanentIngestionError, parse_document
 from app.llm import LlmClient
+from app.telemetry import get_tracer
 
 LOGGER = logging.getLogger(__name__)
-RETRYABLE_S3_CODES = {"RequestTimeout", "SlowDown", "Throttling", "InternalError", "ServiceUnavailable"}
+RETRYABLE_S3_CODES = {
+    "RequestTimeout",
+    "SlowDown",
+    "Throttling",
+    "InternalError",
+    "ServiceUnavailable",
+}
+TRACER = get_tracer()
 
 
 def _to_camel(value: str) -> str:
@@ -119,7 +127,9 @@ class IngestionWorker:
                     "Worker shutdown interrupted ingestion; the job was returned to the queue.",
                 )
             except Exception:
-                LOGGER.exception("Unable to restore document status for interrupted job %s", job.job_id)
+                LOGGER.exception(
+                    "Unable to restore document status for interrupted job %s", job.job_id
+                )
             try:
                 await self._redis.rpush(
                     self._settings.redis_ingestion_queue,
@@ -136,30 +146,42 @@ class IngestionWorker:
 
     async def process_job(self, job: IngestionJob) -> None:
         # Phase 1: establish the OWNER RLS context, claim the document, then release the DB pool slot.
-        document = await self._phase_one_claim(job)
+        with TRACER.start_as_current_span("ingestion.phase1_mark_indexing") as span:
+            span.set_attribute("margin.ingestion.document_id", str(job.document_id))
+            span.set_attribute("margin.ingestion.repo_id", str(job.repo_id))
+            document = await self._phase_one_claim(job)
         if document is None:
             return
 
         # Phase 2: no PostgreSQL connection is held during S3, parsing, or embedding work.
-        object_bytes = await self._download_object(job.object_key)
-        if len(object_bytes) != document["byte_size"]:
-            raise PermanentIngestionError("The stored document size did not match its verified metadata.")
-        parsed = await parse_document(
-            object_bytes,
-            job.content_type,
-            job.original_filename,
-            mock_llm=self._settings.mock_llm,
-            captioner=self._llm,
-        )
-        chunks = await asyncio.to_thread(chunk_pages, parsed.pages)
-        if not chunks:
-            raise PermanentIngestionError("The document did not contain extractable text.")
-        vectors = await self._embed_in_batches([chunk.content for chunk in chunks])
-        if len(vectors) != len(chunks):
-            raise TransientIngestionError("The embedding provider returned an incomplete batch.")
+        with TRACER.start_as_current_span("ingestion.phase2_parse_and_embed") as span:
+            span.set_attribute("margin.ingestion.document_id", str(job.document_id))
+            object_bytes = await self._download_object(job.object_key)
+            if len(object_bytes) != document["byte_size"]:
+                raise PermanentIngestionError(
+                    "The stored document size did not match its verified metadata."
+                )
+            parsed = await parse_document(
+                object_bytes,
+                job.content_type,
+                job.original_filename,
+                mock_llm=self._settings.mock_llm,
+                captioner=self._llm,
+            )
+            chunks = await asyncio.to_thread(chunk_pages, parsed.pages)
+            if not chunks:
+                raise PermanentIngestionError("The document did not contain extractable text.")
+            vectors = await self._embed_in_batches([chunk.content for chunk in chunks])
+            if len(vectors) != len(chunks):
+                raise TransientIngestionError(
+                    "The embedding provider returned an incomplete batch."
+                )
 
         # Phase 3: replace chunks idempotently and mark READY in one short RLS transaction.
-        await self._phase_three_store(job, parsed, chunks, vectors)
+        with TRACER.start_as_current_span("ingestion.phase3_store_chunks") as span:
+            span.set_attribute("margin.ingestion.document_id", str(job.document_id))
+            span.set_attribute("margin.ingestion.chunk_count", len(chunks))
+            await self._phase_three_store(job, parsed, chunks, vectors)
 
     async def _phase_one_claim(self, job: IngestionJob) -> dict[str, Any] | None:
         async with self._pool.connection() as conn:
@@ -171,14 +193,18 @@ class IngestionWorker:
                     )
                     repository = await cursor.fetchone()
                     if repository is None or repository["owner_id"] != job.owner_id:
-                        raise PermanentIngestionError("The ingestion job repository owner is invalid.")
+                        raise PermanentIngestionError(
+                            "The ingestion job repository owner is invalid."
+                        )
                     await cursor.execute(
                         "SELECT role FROM repo_memberships WHERE repo_id = %s AND user_id = %s",
                         (str(job.repo_id), str(job.owner_id)),
                     )
                     owner_membership = await cursor.fetchone()
                     if owner_membership is None or owner_membership["role"] != "OWNER":
-                        raise PermanentIngestionError("The ingestion job owner membership is invalid.")
+                        raise PermanentIngestionError(
+                            "The ingestion job owner membership is invalid."
+                        )
                     await cursor.execute(
                         """
                         SELECT id, repo_id, object_key, original_filename, content_type, byte_size,
@@ -197,7 +223,9 @@ class IngestionWorker:
                         or document["visibility"] != job.visibility
                         or document["sha256_hex"].strip() != job.sha256_hex
                     ):
-                        raise PermanentIngestionError("The ingestion job metadata did not match the document row.")
+                        raise PermanentIngestionError(
+                            "The ingestion job metadata did not match the document row."
+                        )
                     if document["ingestion_status"] == "READY":
                         return None
                     if document["ingestion_status"] not in {"QUEUED", "INDEXING"}:
@@ -231,10 +259,14 @@ class IngestionWorker:
             code = str(exc.response.get("Error", {}).get("Code", ""))
             status = int(exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0))
             if status == 429 or status >= 500 or code in RETRYABLE_S3_CODES:
-                raise TransientIngestionError("RustFS temporarily failed to read the document.") from exc
+                raise TransientIngestionError(
+                    "RustFS temporarily failed to read the document."
+                ) from exc
             raise PermanentIngestionError("RustFS rejected the document object request.") from exc
         except BotoCoreError as exc:
-            raise TransientIngestionError("RustFS temporarily failed to read the document.") from exc
+            raise TransientIngestionError(
+                "RustFS temporarily failed to read the document."
+            ) from exc
 
     def _download_object_sync(self, object_key: str, max_bytes: int) -> bytes:
         response = self._s3.get_object(Bucket=self._settings.s3_bucket, Key=object_key)
@@ -257,7 +289,9 @@ class IngestionWorker:
             try:
                 output.extend(await self._embeddings.embed_documents(batch))
             except (TimeoutError, ConnectionError) as exc:
-                raise TransientIngestionError("The embedding provider is temporarily unavailable.") from exc
+                raise TransientIngestionError(
+                    "The embedding provider is temporarily unavailable."
+                ) from exc
         return output
 
     async def _phase_three_store(
@@ -319,7 +353,9 @@ class IngestionWorker:
                 retry_job.model_dump_json(by_alias=True),
             )
             INGESTION_JOBS.labels(outcome="retry").inc()
-            LOGGER.warning("Re-enqueued ingestion job %s at attempt %d", job.job_id, retry_job.attempt)
+            LOGGER.warning(
+                "Re-enqueued ingestion job %s at attempt %d", job.job_id, retry_job.attempt
+            )
             return
 
         if transient:
@@ -418,4 +454,3 @@ def _is_transient_dependency_failure(error: BaseException) -> bool:
 INGESTION_JOBS = Counter(
     "margin_ingestion_jobs_total", "Ingestion jobs completed or deferred", ["outcome"]
 )
-

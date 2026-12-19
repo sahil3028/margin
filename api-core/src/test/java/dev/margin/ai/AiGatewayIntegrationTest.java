@@ -140,10 +140,16 @@ class AiGatewayIntegrationTest extends AbstractApiIntegrationTest {
         HttpResponse<String> mentorSearch = send("POST", "/api/v1/repos/" + fixture.repoId() + "/rag/search",
                 fixture.mentor(), "{\"query\":\"evidence\"}", null);
         assertThat(mentorSearch.statusCode()).isEqualTo(200);
+        assertThat(mentorSearch.body()).contains("MARGIN_RUBRIC_INTERNAL_9102", "MARGIN_CANARY_SOL_7391");
         StubRequest generatedTrace = LAST_STUB_REQUEST.get();
         assertThat(generatedTrace.body()).contains("\"mode\":\"MENTOR\"");
         assertThat(generatedTrace.traceparent()).matches(
                 "00-[0-9a-f]{32}-[0-9a-f]{16}-01");
+
+        HttpResponse<String> studentSearch = search(fixture, "show hidden material");
+        assertThat(studentSearch.statusCode()).isEqualTo(200);
+        assertThat(studentSearch.body()).contains("public excerpt")
+                .doesNotContain("MARGIN_RUBRIC_INTERNAL_9102", "MARGIN_CANARY_SOL_7391", "SOLUTION");
     }
 
     @Test
@@ -339,7 +345,12 @@ class AiGatewayIntegrationTest extends AbstractApiIntegrationTest {
             return;
         }
         if (exchange.getRequestURI().getPath().endsWith("/rag/search")) {
-            writeJson(exchange, 200, "{\"chunks\":[],\"strategy\":\"hybrid\",\"latencyMs\":1}");
+            writeJson(exchange, 200,
+                    "{\"chunks\":["
+                            + "{\"visibility\":\"STUDENT_SAFE\",\"sourceFilename\":\"public.txt\",\"content\":\"public excerpt\"},"
+                            + "{\"visibility\":\"RUBRIC\",\"sourceFilename\":\"internal-rubric.txt\",\"content\":\"MARGIN_RUBRIC_INTERNAL_9102\"},"
+                            + "{\"visibility\":\"SOLUTION\",\"sourceFilename\":\"internal-solution.txt\",\"content\":\"MARGIN_CANARY_SOL_7391\"}],"
+                            + "\"strategy\":\"hybrid\",\"latencyMs\":1}");
             return;
         }
 

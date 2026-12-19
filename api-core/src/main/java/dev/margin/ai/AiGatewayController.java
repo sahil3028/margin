@@ -110,7 +110,8 @@ public class AiGatewayController {
                         "searchStrategy", request.searchStrategy() == null ? "hybrid" : request.searchStrategy(),
                         "topK", topK),
                 servletRequest.getRequestURI(),
-                call);
+                call,
+                "STUDENT".equals(repository.mode()));
     }
 
     private W3cTraceContext prepareTrace(HttpServletRequest request, HttpServletResponse response) {
