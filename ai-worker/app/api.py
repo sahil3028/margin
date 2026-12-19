@@ -44,6 +44,7 @@ from app.rag.retriever import (
     SearchStrategy,
 )
 from app.telemetry import configure_telemetry, get_tracer
+from app.triage import TriageWorker
 from app.worker import IngestionWorker
 
 LOGGER = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class Runtime:
     llm: LlmClient
     retriever: HybridRetriever
     worker: IngestionWorker
+    triage_worker: TriageWorker
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s3_client: Any | None = None
         llm: LlmClient | None = None
         worker_task: asyncio.Task[None] | None = None
+        triage_task: asyncio.Task[None] | None = None
         try:
             await pool.open(wait=True)
             redis_client = Redis.from_url(runtime_settings.redis_url, decode_responses=True)
@@ -167,18 +170,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 embeddings=embeddings,
                 llm=llm,
             )
+            triage_worker = TriageWorker(
+                settings=runtime_settings,
+                pool=pool,
+                redis=redis_client,
+                retriever=retriever,
+                llm=llm,
+            )
             runtime = Runtime(
-                runtime_settings, pool, redis_client, s3_client, embeddings, llm, retriever, worker
+                runtime_settings,
+                pool,
+                redis_client,
+                s3_client,
+                embeddings,
+                llm,
+                retriever,
+                worker,
+                triage_worker,
             )
             application.state.runtime = runtime
             if runtime_settings.enable_ingestion_worker:
                 worker_task = asyncio.create_task(worker.run(), name="margin-ingestion-worker")
+                triage_task = asyncio.create_task(
+                    triage_worker.run(), name="margin-thread-ai-triage-worker"
+                )
             yield
         finally:
-            if worker_task is not None:
-                worker_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await worker_task
+            for task in (worker_task, triage_task):
+                if task is not None:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
             if redis_client is not None:
                 await redis_client.aclose()
             if s3_client is not None:

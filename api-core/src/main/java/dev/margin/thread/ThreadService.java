@@ -27,6 +27,8 @@ import dev.margin.thread.ThreadDtos.MessageResponse;
 import dev.margin.thread.ThreadDtos.PatchThreadRequest;
 import dev.margin.thread.ThreadDtos.ThreadResponse;
 import dev.margin.thread.ThreadDtos.ThreadSummary;
+import dev.margin.thread.ThreadDtos.ThreadAiReview;
+import dev.margin.thread.ThreadDtos.ThreadAiReviewSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -37,6 +39,7 @@ import tools.jackson.databind.ObjectMapper;
 public class ThreadService {
 
     private static final TypeReference<List<AttachmentSummary>> ATTACHMENT_LIST = new TypeReference<>() { };
+    private static final TypeReference<List<ThreadAiReviewSource>> AI_REVIEW_SOURCE_LIST = new TypeReference<>() { };
 
     private final JdbcClient jdbcClient;
     private final RlsTransactionRunner rlsTransactionRunner;
@@ -69,15 +72,55 @@ public class ThreadService {
                             SELECT thread.id, thread.repo_id, thread.student_id,
                                    student.display_name AS student_display_name,
                                    student.email AS student_email, thread.title, thread.status,
-                                   thread.last_message_at, count(message.id) AS message_count
+                                   thread.last_message_at, count(message.id) AS message_count,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.status END
+                                       AS ai_review_status,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.verdict END
+                                       AS ai_review_verdict,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.short_note END
+                                       AS ai_review_short_note,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.sources_json::text END
+                                       AS ai_review_sources,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.updated_at END
+                                       AS ai_review_updated_at,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.error_message END
+                                       AS ai_review_error,
+                                   CASE WHEN caller.role IN ('OWNER', 'REVIEWER') AND review.thread_id IS NOT NULL
+                                       THEN CASE
+                                           WHEN review.reviewed_message_id IS NULL THEN latest_message.id IS NOT NULL
+                                           WHEN latest_message.id IS NULL THEN false
+                                           WHEN reviewed_message.id IS NULL THEN true
+                                           ELSE (latest_message.created_at, latest_message.id)
+                                                > (reviewed_message.created_at, reviewed_message.id)
+                                       END
+                                       ELSE NULL
+                                   END AS ai_review_is_stale
                             FROM threads AS thread
                             JOIN users AS student ON student.id = thread.student_id
+                            JOIN repo_memberships AS caller
+                              ON caller.repo_id = thread.repo_id AND caller.user_id = :userId
                             LEFT JOIN messages AS message ON message.thread_id = thread.id
+                            LEFT JOIN thread_ai_reviews AS review ON review.thread_id = thread.id
+                            LEFT JOIN messages AS reviewed_message
+                              ON reviewed_message.id = review.reviewed_message_id
+                            LEFT JOIN LATERAL (
+                                SELECT recent.id, recent.created_at
+                                FROM messages AS recent
+                                WHERE recent.thread_id = thread.id
+                                ORDER BY recent.created_at DESC, recent.id DESC
+                                LIMIT 1
+                            ) AS latest_message ON true
                             WHERE thread.repo_id = :repoId
                             GROUP BY thread.id, student.display_name, student.email
+                                   , caller.role, review.thread_id, review.status, review.verdict,
+                                     review.short_note, review.sources_json, review.updated_at,
+                                     review.error_message, review.reviewed_message_id,
+                                     reviewed_message.id, reviewed_message.created_at,
+                                     latest_message.id, latest_message.created_at
                             ORDER BY thread.last_message_at DESC, thread.id DESC
                             """)
                     .param("repoId", repoId)
+                    .param("userId", userId)
                     .query((rs, rowNum) -> {
                         return new ThreadSummary(
                                 rs.getObject("id", UUID.class),
@@ -88,7 +131,8 @@ public class ThreadService {
                                 rs.getString("title"),
                                 ThreadStatus.valueOf(rs.getString("status")),
                                 instant(rs, "last_message_at"),
-                                rs.getLong("message_count"));
+                                rs.getLong("message_count"),
+                                aiReview(rs));
                     })
                     .list();
         });
@@ -297,9 +341,43 @@ public class ThreadService {
                         SELECT thread.id, thread.repo_id, thread.student_id,
                                student.display_name AS student_display_name,
                                student.email AS student_email, thread.title, thread.status,
-                               thread.last_message_at, thread.created_at, thread.updated_at
+                               thread.last_message_at, thread.created_at, thread.updated_at,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.status END
+                                   AS ai_review_status,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.verdict END
+                                   AS ai_review_verdict,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.short_note END
+                                   AS ai_review_short_note,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.sources_json::text END
+                                   AS ai_review_sources,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.updated_at END
+                                   AS ai_review_updated_at,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') THEN review.error_message END
+                                   AS ai_review_error,
+                               CASE WHEN caller.role IN ('OWNER', 'REVIEWER') AND review.thread_id IS NOT NULL
+                                   THEN CASE
+                                       WHEN review.reviewed_message_id IS NULL THEN latest_message.id IS NOT NULL
+                                       WHEN latest_message.id IS NULL THEN false
+                                       WHEN reviewed_message.id IS NULL THEN true
+                                       ELSE (latest_message.created_at, latest_message.id)
+                                            > (reviewed_message.created_at, reviewed_message.id)
+                                   END
+                                   ELSE NULL
+                               END AS ai_review_is_stale
                         FROM threads AS thread
                         JOIN users AS student ON student.id = thread.student_id
+                        JOIN repo_memberships AS caller
+                          ON caller.repo_id = thread.repo_id AND caller.user_id = app_current_user_id()
+                        LEFT JOIN thread_ai_reviews AS review ON review.thread_id = thread.id
+                        LEFT JOIN messages AS reviewed_message
+                          ON reviewed_message.id = review.reviewed_message_id
+                        LEFT JOIN LATERAL (
+                            SELECT recent.id, recent.created_at
+                            FROM messages AS recent
+                            WHERE recent.thread_id = thread.id
+                            ORDER BY recent.created_at DESC, recent.id DESC
+                            LIMIT 1
+                        ) AS latest_message ON true
                         WHERE thread.id = :threadId
                         """)
                 .param("threadId", threadId)
@@ -417,12 +495,26 @@ public class ThreadService {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static ThreadResponse mapThread(ResultSet rs) throws SQLException {
+    private ThreadResponse mapThread(ResultSet rs) throws SQLException {
         return new ThreadResponse(rs.getObject("id", UUID.class), rs.getObject("repo_id", UUID.class),
                 rs.getObject("student_id", UUID.class), rs.getString("student_display_name"),
                 rs.getString("student_email"), rs.getString("title"),
                 ThreadStatus.valueOf(rs.getString("status")), instant(rs, "last_message_at"),
-                instant(rs, "created_at"), instant(rs, "updated_at"));
+                instant(rs, "created_at"), instant(rs, "updated_at"), aiReview(rs));
+    }
+
+    private ThreadAiReview aiReview(ResultSet rs) throws SQLException {
+        String status = rs.getString("ai_review_status");
+        if (status == null) {
+            return null;
+        }
+        String sourcesJson = rs.getString("ai_review_sources");
+        List<ThreadAiReviewSource> sources = sourcesJson == null
+                ? List.of() : objectMapper.readValue(sourcesJson, AI_REVIEW_SOURCE_LIST);
+        return new ThreadAiReview(status, rs.getString("ai_review_verdict"),
+                rs.getString("ai_review_short_note"), sources,
+                instant(rs, "ai_review_updated_at"), rs.getString("ai_review_error"),
+                Boolean.TRUE.equals(rs.getObject("ai_review_is_stale", Boolean.class)));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

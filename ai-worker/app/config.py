@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     redis_ingestion_queue: str = "margin:ingestion:queue"
     redis_ingestion_dlq: str = "margin:ingestion:dlq"
     ingestion_max_retries: int = 3
+    redis_triage_queue: str = Field(
+        default="margin:triage:queue",
+        validation_alias=AliasChoices("MARGIN_TRIAGE_QUEUE", "REDIS_TRIAGE_QUEUE"),
+    )
+    redis_triage_dlq: str = Field(
+        default="margin:triage:dlq",
+        validation_alias=AliasChoices("MARGIN_TRIAGE_DLQ", "REDIS_TRIAGE_DLQ"),
+    )
+    triage_max_retries: int = 3
+    triage_worker_concurrency: int = 3
 
     s3_endpoint: str = "http://127.0.0.1:9000"
     s3_region: str = "us-east-1"
@@ -67,6 +77,10 @@ class Settings(BaseSettings):
             raise ValueError("AI_DB_POOL_MIN must be positive and no greater than AI_DB_POOL_MAX")
         if self.ingestion_max_retries < 0:
             raise ValueError("INGESTION_MAX_RETRIES cannot be negative")
+        if self.triage_max_retries < 0:
+            raise ValueError("TRIAGE_MAX_RETRIES cannot be negative")
+        if self.triage_worker_concurrency < 1:
+            raise ValueError("TRIAGE_WORKER_CONCURRENCY must be positive")
         if self.mock_llm_latency_ms < 0:
             raise ValueError("MOCK_LLM_LATENCY_MS cannot be negative")
         if not self.ai_internal_secret.get_secret_value().strip():

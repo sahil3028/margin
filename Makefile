@@ -2,7 +2,7 @@ SHELL := /bin/sh
 COMPOSE := docker compose
 COMPOSE_WITH_OBS := docker compose -f docker-compose.yml -f docker-compose.obs.yml
 
-.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run evals-run bench-run web-install web-dev web-build web-lint
+.PHONY: env infra-up obs-up down reset-volumes verify-infra psql-migrator psql-app api-test api-run ai-test ai-lint ai-run evals-run bench-run web-install web-dev web-build web-lint prod-config prod-up prod-down
 
 env:
 	@test -f .env || cp .env.example .env
@@ -64,4 +64,15 @@ web-build:
 
 web-lint:
 	cd web && npm run lint
+
+prod-config:
+	@test -f .env.prod || { echo "Copy .env.prod.example to .env.prod and replace every placeholder first." >&2; exit 1; }
+	docker compose --env-file .env.prod -f docker-compose.prod.yml config --quiet
+
+prod-up:
+	@test -f .env.prod || { echo "Copy .env.prod.example to .env.prod and replace every placeholder first." >&2; exit 1; }
+	docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+
+prod-down:
+	docker compose --env-file .env.prod -f docker-compose.prod.yml down
 

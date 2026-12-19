@@ -5,11 +5,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type DragEvent } from "react";
 import ReactMarkdown from "react-markdown";
-import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpenText, ChevronRight, FileText, LockKeyhole, Plus, RefreshCw, Search, Trash2, UploadCloud, Users } from "lucide-react";
+import { AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, BookOpenText, Check, ChevronRight, FileText, LoaderCircle, LockKeyhole, Plus, RefreshCw, Search, Trash2, UploadCloud, Users, X } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Badge, Button, ConfirmDialog, Field, inputClass, Modal, Notice, Skeleton, textareaClass } from "@/components/ui";
-import { apiFetch, ApiError, describeApiError } from "@/lib/api";
-import type { DocumentVisibility, IngestionStatus, PresignedUpload, RagSearchResponse, RepoDetail, RepoDocument, RepoMember, RepoRole, StudentAiMode, ThreadResponse, ThreadStatus, ThreadSummary } from "@/lib/types";
+import { apiFetch, ApiError, describeApiError, triggerBatchAiReview } from "@/lib/api";
+import type { DocumentVisibility, IngestionStatus, PresignedUpload, RagSearchResponse, RepoDetail, RepoDocument, RepoMember, RepoRole, StudentAiMode, ThreadAiReview, ThreadResponse, ThreadStatus, ThreadSummary } from "@/lib/types";
 
 const aiModes: { value: StudentAiMode; label: string; detail: string }[] = [
   { value: "OFF", label: "Off", detail: "Students cannot use the AI helper." },
@@ -33,6 +33,19 @@ function statusToneForThread(status: ThreadStatus) { return status === "APPROVED
 function humanSize(bytes: number) { return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`; }
 function when(value: string) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)); }
 function canReview(role: RepoRole) { return role === "OWNER" || role === "REVIEWER"; }
+
+function AiReviewBadge({ review }: { review: ThreadAiReview | null }) {
+  if (!review) return null;
+  if (review.status === "QUEUED" || review.status === "RUNNING") {
+    return <Badge tone="amber" mono><span className="inline-flex items-center gap-1"><LoaderCircle size={11} className="animate-spin" /> REVIEWING...</span></Badge>;
+  }
+  if (review.status === "FAILED") {
+    return <Badge tone="neutral" mono><span title={review.errorMessage ?? "AI review failed."} className="inline-flex items-center gap-1"><AlertCircle size={11} /> AI ERROR</span></Badge>;
+  }
+  if (review.verdict === "CORRECT") return <Badge tone="green" mono><span className="inline-flex items-center gap-1"><Check size={11} /> CORRECT</span></Badge>;
+  if (review.verdict === "WRONG") return <Badge tone="rose" mono><span className="inline-flex items-center gap-1"><X size={11} /> WRONG</span></Badge>;
+  return <Badge mono>REVIEWED</Badge>;
+}
 
 function message(cause: unknown, fallback: string) {
   if (!(cause instanceof ApiError)) return fallback;
@@ -142,7 +155,10 @@ function Submissions({ repo }: { repo: RepoDetail }) {
   const [title, setTitle] = useState("My submission");
   const [initialMessage, setInitialMessage] = useState("");
   const [creating, setCreating] = useState(false);
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const router = useRouter();
+  const mentor = canReview(repo.role);
+  const hasQueuedReviews = threads.some((thread) => thread.aiReview?.status === "QUEUED" || thread.aiReview?.status === "RUNNING");
 
   const loadThreads = useCallback(async () => {
     setError(null);
@@ -151,6 +167,22 @@ function Submissions({ repo }: { repo: RepoDetail }) {
     finally { setLoading(false); }
   }, [repo.id]);
   useEffect(() => { const timer = window.setTimeout(() => void loadThreads(), 0); return () => window.clearTimeout(timer); }, [loadThreads]);
+  useEffect(() => {
+    if (!mentor || !hasQueuedReviews) return;
+    const interval = window.setInterval(() => void loadThreads(), 2500);
+    return () => window.clearInterval(interval);
+  }, [hasQueuedReviews, loadThreads, mentor]);
+
+  async function reviewAll() {
+    if (reviewSubmitting || threads.length === 0) return;
+    setReviewSubmitting(true); setError(null);
+    try {
+      const result = await triggerBatchAiReview(repo.id, { onlyOpen: true });
+      await loadThreads();
+      if (result.queuedCount === 0) setError("There are no open submissions with messages to review.");
+    } catch (cause) { setError(message(cause, "AI review jobs could not be queued.")); }
+    finally { setReviewSubmitting(false); }
+  }
 
   async function startThread(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setCreating(true); setError(null);
@@ -161,9 +193,9 @@ function Submissions({ repo }: { repo: RepoDetail }) {
     finally { setCreating(false); }
   }
 
-  return <section><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="font-mono text-[10px] uppercase tracking-[.18em] text-muted">PRIVATE CONVERSATIONS</p><h2 className="mt-2 text-2xl font-semibold tracking-[-.035em]">Submissions</h2><p className="mt-1 text-sm text-muted">One private thread for each student in this space.</p></div>{repo.role !== "SUBMITTER" ? <Badge>{threads.length} {threads.length === 1 ? "submission" : "submissions"}</Badge> : null}</div>
+  return <section><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="font-mono text-[10px] uppercase tracking-[.18em] text-muted">PRIVATE CONVERSATIONS</p><h2 className="mt-2 text-2xl font-semibold tracking-[-.035em]">Submissions</h2><p className="mt-1 text-sm text-muted">One private thread for each student in this space.</p></div>{mentor ? <div className="flex items-center gap-2"><Badge>{threads.length} {threads.length === 1 ? "submission" : "submissions"}</Badge><Button variant="secondary" className="min-h-9" disabled={loading || reviewSubmitting || threads.length === 0} onClick={() => void reviewAll()}>{reviewSubmitting ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}{reviewSubmitting ? "Queueing reviews…" : "AI Review All"}</Button></div> : null}</div>
     {error ? <div className="mt-5"><Notice>{error} <button className="ml-2 font-semibold underline" onClick={() => void loadThreads()}>Retry</button></Notice></div> : null}
-    {loading ? <div className="mt-5 space-y-3">{[1, 2].map((item) => <Skeleton key={item} className="h-20 rounded-xl" />)}</div> : threads.length > 0 ? <div className="mt-5 overflow-hidden rounded-xl border border-line bg-surface">{threads.map((thread, index) => <Link key={thread.id} href={`/repos/${repo.id}/threads/${thread.id}`} className={`flex flex-wrap items-center gap-4 px-5 py-4 transition hover:bg-[#faf9f5] sm:px-6 ${index ? "border-t border-line" : ""}`}><div className="grid size-10 shrink-0 place-items-center rounded-full bg-[#e9efe9] text-xs font-semibold text-accent">{thread.studentDisplayName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{thread.title}</p><p className="mt-1 truncate text-xs text-muted">{thread.studentDisplayName} · {thread.studentEmail}</p></div><div className="flex items-center gap-2 sm:gap-3"><Badge tone={statusToneForThread(thread.status)} mono>{thread.status}</Badge><span className="hidden whitespace-nowrap text-xs text-muted sm:block">{thread.messageCount} messages</span><span className="hidden whitespace-nowrap text-xs text-muted md:block">{when(thread.lastMessageAt)}</span><ArrowRight size={15} className="text-muted" /></div></Link>)}</div> : repo.role !== "SUBMITTER" ? <div className="mt-5 rounded-xl border border-dashed border-[#d8d6cf] bg-[#faf9f5] px-5 py-12 text-center"><div className="mx-auto grid size-11 place-items-center rounded-xl bg-white text-muted"><Users size={19} /></div><h3 className="mt-3 font-semibold">No submissions yet</h3><p className="mt-1 text-sm text-muted">Student threads will appear here as private conversations.</p></div> : <div className="mt-5 rounded-xl border border-line bg-surface p-5 sm:p-7"><div className="flex items-start gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#e9efe9] text-accent"><FileText size={18} /></div><div><h3 className="font-semibold">Start your private submission thread</h3><p className="mt-1 text-sm leading-6 text-muted">Only you and this space’s mentors can read your thread.</p></div></div><form className="mt-5 space-y-4" onSubmit={startThread}><Field id="thread-title" label="Submission title"><input id="thread-title" required maxLength={200} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} /></Field><Field id="initial-message" label="Opening note" hint="Optional. You can add context or a question for your mentor."><textarea id="initial-message" maxLength={20000} className={textareaClass} value={initialMessage} onChange={(event) => setInitialMessage(event.target.value)} /></Field><Button type="submit" disabled={creating}>{creating ? "Starting thread…" : "Start private thread"}<ArrowRight size={15} /></Button></form></div>}
+    {loading ? <div className="mt-5 space-y-3">{[1, 2].map((item) => <Skeleton key={item} className="h-20 rounded-xl" />)}</div> : threads.length > 0 ? <div className="mt-5 overflow-hidden rounded-xl border border-line bg-surface">{threads.map((thread, index) => <Link key={thread.id} href={`/repos/${repo.id}/threads/${thread.id}`} className={`flex flex-wrap items-center gap-4 px-5 py-4 transition hover:bg-[#faf9f5] sm:px-6 ${index ? "border-t border-line" : ""}`}><div className="grid size-10 shrink-0 place-items-center rounded-full bg-[#e9efe9] text-xs font-semibold text-accent">{thread.studentDisplayName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</div><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{thread.title}</p><p className="mt-1 truncate text-xs text-muted">{thread.studentDisplayName} · {thread.studentEmail}</p></div><div className="flex items-center gap-2 sm:gap-3"><Badge tone={statusToneForThread(thread.status)} mono>{thread.status}</Badge>{mentor ? <><AiReviewBadge review={thread.aiReview} />{thread.aiReview?.status === "READY" && thread.aiReview.isStale ? <Badge tone="amber">Outdated</Badge> : null}</> : null}<span className="hidden whitespace-nowrap text-xs text-muted sm:block">{thread.messageCount} messages</span><span className="hidden whitespace-nowrap text-xs text-muted md:block">{when(thread.lastMessageAt)}</span><ArrowRight size={15} className="text-muted" /></div></Link>)}</div> : repo.role !== "SUBMITTER" ? <div className="mt-5 rounded-xl border border-dashed border-[#d8d6cf] bg-[#faf9f5] px-5 py-12 text-center"><div className="mx-auto grid size-11 place-items-center rounded-xl bg-white text-muted"><Users size={19} /></div><h3 className="mt-3 font-semibold">No submissions yet</h3><p className="mt-1 text-sm text-muted">Student threads will appear here as private conversations.</p></div> : <div className="mt-5 rounded-xl border border-line bg-surface p-5 sm:p-7"><div className="flex items-start gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#e9efe9] text-accent"><FileText size={18} /></div><div><h3 className="font-semibold">Start your private submission thread</h3><p className="mt-1 text-sm leading-6 text-muted">Only you and this space’s mentors can read your thread.</p></div></div><form className="mt-5 space-y-4" onSubmit={startThread}><Field id="thread-title" label="Submission title"><input id="thread-title" required maxLength={200} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} /></Field><Field id="initial-message" label="Opening note" hint="Optional. You can add context or a question for your mentor."><textarea id="initial-message" maxLength={20000} className={textareaClass} value={initialMessage} onChange={(event) => setInitialMessage(event.target.value)} /></Field><Button type="submit" disabled={creating}>{creating ? "Starting thread…" : "Start private thread"}<ArrowRight size={15} /></Button></form></div>}
     </section>;
 }
 

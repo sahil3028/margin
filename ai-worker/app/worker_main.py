@@ -14,6 +14,8 @@ from app.config import Settings, get_settings
 from app.db import create_pool
 from app.embeddings import create_embedding_provider
 from app.llm import LlmClient, create_llm_client
+from app.rag.retriever import HybridRetriever
+from app.triage import TriageWorker
 from app.worker import IngestionWorker
 
 
@@ -45,8 +47,16 @@ async def run_worker(settings: Settings | None = None) -> None:
             embeddings=embeddings,
             llm=llm,
         )
-        logging.getLogger(__name__).info("Starting standalone Margin ingestion worker")
-        await worker.run()
+        retriever = HybridRetriever(pool, embeddings)
+        triage_worker = TriageWorker(
+            settings=runtime_settings,
+            pool=pool,
+            redis=redis_client,
+            retriever=retriever,
+            llm=llm,
+        )
+        logging.getLogger(__name__).info("Starting standalone Margin background workers")
+        await asyncio.gather(worker.run(), triage_worker.run())
     finally:
         if redis_client is not None:
             await redis_client.aclose()

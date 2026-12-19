@@ -1,4 +1,4 @@
-import type { AuthResponse, ProblemDetail } from "@/lib/types";
+import type { AuthResponse, ProblemDetail, QueuedAiReviewResponse } from "@/lib/types";
 
 const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
 let accessToken: string | null = null;
@@ -164,4 +164,22 @@ export async function logoutRequest(): Promise<void> {
 
 export function apiUrl(path: string): string {
   return `${apiBaseUrl}${path}`;
+}
+
+export function triggerBatchAiReview(
+  repoId: string,
+  payload?: { threadIds?: string[]; onlyOpen?: boolean },
+): Promise<QueuedAiReviewResponse> {
+  return apiFetch<QueuedAiReviewResponse>(`/api/v1/repos/${repoId}/threads/ai-review-all`, {
+    method: "POST",
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export function triggerThreadAiReview(threadId: string): Promise<QueuedAiReviewResponse> {
+  return apiFetch<QueuedAiReviewResponse>(`/api/v1/threads/${threadId}/ai/review-triage`, {
+    method: "POST",
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+  });
 }

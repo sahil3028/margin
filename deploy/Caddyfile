@@ -1,0 +1,35 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$MARGIN_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	handle /api/* {
+		reverse_proxy api-core:8080 {
+			flush_interval -1
+		}
+	}
+
+	handle /actuator/health {
+		reverse_proxy api-core:8080 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+s3.{$MARGIN_DOMAIN} {
+	reverse_proxy rustfs:9000 {
+		header_up Host {http.request.host}
+	}
+}

@@ -5,11 +5,13 @@ import java.util.UUID;
 
 import dev.margin.idempotency.IdempotencyService;
 import dev.margin.security.CurrentUser;
+import dev.margin.thread.ThreadDtos.BatchAiReviewRequest;
 import dev.margin.thread.ThreadDtos.CreateMessageRequest;
 import dev.margin.thread.ThreadDtos.CreateThreadRequest;
 import dev.margin.thread.ThreadDtos.MessagePage;
 import dev.margin.thread.ThreadDtos.MessageResponse;
 import dev.margin.thread.ThreadDtos.PatchThreadRequest;
+import dev.margin.thread.ThreadDtos.QueuedAiReviewResponse;
 import dev.margin.thread.ThreadDtos.ThreadResponse;
 import dev.margin.thread.ThreadDtos.ThreadSummary;
 import jakarta.validation.Valid;
@@ -27,10 +29,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class ThreadController {
 
     private final ThreadService threadService;
+    private final ThreadAiReviewService threadAiReviewService;
     private final CurrentUser currentUser;
 
-    public ThreadController(ThreadService threadService, CurrentUser currentUser) {
+    public ThreadController(ThreadService threadService, ThreadAiReviewService threadAiReviewService,
+                            CurrentUser currentUser) {
         this.threadService = threadService;
+        this.threadAiReviewService = threadAiReviewService;
         this.currentUser = currentUser;
     }
 
@@ -47,6 +52,27 @@ public class ThreadController {
     @GetMapping("/api/v1/repos/{repoId}/threads")
     public List<ThreadSummary> list(@PathVariable UUID repoId) {
         return threadService.list(currentUser.id(), repoId);
+    }
+
+    @PostMapping("/api/v1/repos/{repoId}/threads/ai-review-all")
+    public ResponseEntity<QueuedAiReviewResponse> queueAllReviews(
+            @PathVariable UUID repoId,
+            @RequestBody(required = false) BatchAiReviewRequest request,
+            @org.springframework.web.bind.annotation.RequestHeader(
+                    value = "Idempotency-Key", required = false) String key,
+            jakarta.servlet.http.HttpServletRequest servletRequest) {
+        return writeResponse(threadAiReviewService.queueBatch(currentUser.id(), repoId, request, key,
+                servletRequest.getRequestURI()));
+    }
+
+    @PostMapping("/api/v1/threads/{threadId}/ai/review-triage")
+    public ResponseEntity<QueuedAiReviewResponse> queueThreadReview(
+            @PathVariable UUID threadId,
+            @org.springframework.web.bind.annotation.RequestHeader(
+                    value = "Idempotency-Key", required = false) String key,
+            jakarta.servlet.http.HttpServletRequest servletRequest) {
+        return writeResponse(threadAiReviewService.queueThread(currentUser.id(), threadId, key,
+                servletRequest.getRequestURI()));
     }
 
     @GetMapping("/api/v1/threads/{threadId}")

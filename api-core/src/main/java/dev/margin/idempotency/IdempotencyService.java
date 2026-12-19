@@ -12,6 +12,7 @@ import dev.margin.api.ApiProblemException;
 import dev.margin.db.RlsTransactionRunner;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.ObjectMapper;
 
 /** Stores a successful write response atomically with the write it protects. */
@@ -32,54 +33,76 @@ public class IdempotencyService {
     public <T> Result<T> execute(UUID userId, String rawKey, String httpMethod, String requestPath,
                                  int statusCode, Class<T> responseType, Supplier<T> operation) {
         validate(rawKey);
-        return rlsTransactionRunner.runAsUser(userId, () -> {
-            if (rawKey == null || rawKey.isBlank()) {
-                return new Result<>(statusCode, operation.get(), false);
-            }
+        return rlsTransactionRunner.runAsUser(userId, () -> executeInCurrentTransaction(
+                userId, rawKey, httpMethod, requestPath, statusCode, responseType, operation));
+    }
 
-            String keyHash = sha256Hex(rawKey);
-            jdbcClient.sql("""
-                            DELETE FROM idempotency_keys
-                            WHERE user_id = :userId AND key_hash = :keyHash AND expires_at <= now()
-                            """)
-                    .param("userId", userId)
-                    .param("keyHash", keyHash)
-                    .update();
+    /**
+     * Performs the DB-backed idempotency reservation inside an existing user RLS transaction.
+     * This supports write flows that must commit before performing an external side effect.
+     */
+    public <T> Result<T> executeInCurrentTransaction(UUID userId, String rawKey,
+                                                      String httpMethod, String requestPath,
+                                                      int statusCode, Class<T> responseType,
+                                                      Supplier<T> operation) {
+        validate(rawKey);
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Idempotency must run inside the caller's RLS transaction.");
+        }
+        boolean userContextMatches = Boolean.TRUE.equals(jdbcClient.sql(
+                        "SELECT app_current_user_id() = :userId")
+                .param("userId", userId)
+                .query(Boolean.class)
+                .single());
+        if (!userContextMatches) {
+            throw new IllegalStateException("Idempotency user does not match the active RLS context.");
+        }
+        if (rawKey == null || rawKey.isBlank()) {
+            return new Result<>(statusCode, operation.get(), false);
+        }
 
-            Optional<UUID> reservation = jdbcClient.sql("""
-                            INSERT INTO idempotency_keys (user_id, key_hash, http_method, request_path, expires_at)
-                            VALUES (:userId, :keyHash, :httpMethod, :requestPath, now() + interval '24 hours')
-                            ON CONFLICT (user_id, key_hash) DO NOTHING
-                            RETURNING id
-                            """)
-                    .param("userId", userId)
-                    .param("keyHash", keyHash)
-                    .param("httpMethod", httpMethod)
-                    .param("requestPath", requestPath)
-                    .query(UUID.class)
-                    .optional();
+        String keyHash = sha256Hex(rawKey);
+        jdbcClient.sql("""
+                        DELETE FROM idempotency_keys
+                        WHERE user_id = :userId AND key_hash = :keyHash AND expires_at <= now()
+                        """)
+                .param("userId", userId)
+                .param("keyHash", keyHash)
+                .update();
 
-            if (reservation.isEmpty()) {
-                return replay(userId, keyHash, httpMethod, requestPath, responseType);
-            }
+        Optional<UUID> reservation = jdbcClient.sql("""
+                        INSERT INTO idempotency_keys (user_id, key_hash, http_method, request_path, expires_at)
+                        VALUES (:userId, :keyHash, :httpMethod, :requestPath, now() + interval '24 hours')
+                        ON CONFLICT (user_id, key_hash) DO NOTHING
+                        RETURNING id
+                        """)
+                .param("userId", userId)
+                .param("keyHash", keyHash)
+                .param("httpMethod", httpMethod)
+                .param("requestPath", requestPath)
+                .query(UUID.class)
+                .optional();
 
-            T response = operation.get();
-            String responseJson = objectMapper.writeValueAsString(response);
-            int updated = jdbcClient.sql("""
-                            UPDATE idempotency_keys
-                            SET status_code = :statusCode, response_body = CAST(:responseBody AS jsonb)
-                            WHERE id = :id AND user_id = :userId
-                            """)
-                    .param("statusCode", statusCode)
-                    .param("responseBody", responseJson)
-                    .param("id", reservation.get())
-                    .param("userId", userId)
-                    .update();
-            if (updated != 1) {
-                throw new IllegalStateException("The idempotency reservation could not be completed.");
-            }
-            return new Result<>(statusCode, response, false);
-        });
+        if (reservation.isEmpty()) {
+            return replay(userId, keyHash, httpMethod, requestPath, responseType);
+        }
+
+        T response = operation.get();
+        String responseJson = objectMapper.writeValueAsString(response);
+        int updated = jdbcClient.sql("""
+                        UPDATE idempotency_keys
+                        SET status_code = :statusCode, response_body = CAST(:responseBody AS jsonb)
+                        WHERE id = :id AND user_id = :userId
+                        """)
+                .param("statusCode", statusCode)
+                .param("responseBody", responseJson)
+                .param("id", reservation.get())
+                .param("userId", userId)
+                .update();
+        if (updated != 1) {
+            throw new IllegalStateException("The idempotency reservation could not be completed.");
+        }
+        return new Result<>(statusCode, response, false);
     }
 
     private <T> Result<T> replay(UUID userId, String keyHash, String httpMethod,

@@ -3,14 +3,14 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
-import { ArrowLeft, ArrowUp, Check, ChevronRight, FilePlus2, LoaderCircle, LockKeyhole, MessageSquareText, Paperclip, RefreshCw, Send, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUp, Check, ChevronRight, CircleAlert, FilePlus2, LoaderCircle, LockKeyhole, MessageSquareText, Paperclip, RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
 import { AiPanel } from "@/components/ai-panel";
 import { AppShell } from "@/components/app-shell";
 import { AttachmentPreview } from "@/components/attachment-preview";
 import { useAuth } from "@/components/auth-provider";
 import { Badge, Button, Notice, Skeleton, inputClass, textareaClass } from "@/components/ui";
-import { apiFetch, ApiError, describeApiError } from "@/lib/api";
-import type { AttachmentPresignResponse, AttachmentResponse, MessagePage, MessageResponse, RepoDetail, ThreadResponse, ThreadStatus } from "@/lib/types";
+import { apiFetch, ApiError, describeApiError, triggerThreadAiReview } from "@/lib/api";
+import type { AttachmentPresignResponse, AttachmentResponse, MessagePage, MessageResponse, RepoDetail, ThreadAiReview, ThreadResponse, ThreadStatus } from "@/lib/types";
 
 const threadStatuses: ThreadStatus[] = ["OPEN", "CHANGES_REQUESTED", "APPROVED", "CLOSED"];
 const attachmentTypes: Record<string, string> = {
@@ -63,11 +63,16 @@ export function ThreadWorkspace({ repoId, threadId }: { repoId: string; threadId
   const [preview, setPreview] = useState(false);
   const [staged, setStaged] = useState<StagedAttachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
   const idempotencyRef = useRef<{ key: string; fingerprint: string } | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const shouldPollReview = Boolean(
+    repo && (repo.role === "OWNER" || repo.role === "REVIEWER")
+      && (thread?.aiReview?.status === "QUEUED" || thread?.aiReview?.status === "RUNNING"),
+  );
 
   const refreshMessages = useCallback(async () => {
     const page = await apiFetch<MessagePage>(`/api/v1/threads/${threadId}/messages?limit=30`);
@@ -75,6 +80,12 @@ export function ThreadWorkspace({ repoId, threadId }: { repoId: string; threadId
     setNextCursor(page.nextCursor);
     setHasMore(page.hasMore);
     return page;
+  }, [threadId]);
+
+  const refreshThread = useCallback(async () => {
+    const updated = await apiFetch<ThreadResponse>(`/api/v1/threads/${threadId}`);
+    setThread(updated);
+    return updated;
   }, [threadId]);
 
   const loadWorkspace = useCallback(async () => {
@@ -103,6 +114,24 @@ export function ThreadWorkspace({ repoId, threadId }: { repoId: string; threadId
     const timer = window.setTimeout(() => void loadWorkspace(), 0);
     return () => window.clearTimeout(timer);
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (!shouldPollReview) return;
+    const interval = window.setInterval(() => {
+      void refreshThread().catch((cause) => setError(errorMessage(cause, "AI review status could not be refreshed.")));
+    }, 2500);
+    return () => window.clearInterval(interval);
+  }, [refreshThread, shouldPollReview]);
+
+  async function queueReview() {
+    if (reviewSubmitting) return;
+    setReviewSubmitting(true); setError(null);
+    try {
+      await triggerThreadAiReview(threadId);
+      await refreshThread();
+    } catch (cause) { setError(errorMessage(cause, "The AI pre-review could not be queued.")); }
+    finally { setReviewSubmitting(false); }
+  }
 
   async function loadOlder() {
     if (!nextCursor || loadingOlder) return;
@@ -234,6 +263,7 @@ export function ThreadWorkspace({ repoId, threadId }: { repoId: string; threadId
     <div className="mb-3 flex items-center justify-between lg:hidden"><div><p className="font-mono text-[10px] uppercase tracking-[.16em] text-muted">REPO-SCOPED AI</p></div><Button variant="secondary" className="min-h-9" aria-expanded={mobileAiOpen} onClick={() => setMobileAiOpen((open) => !open)}>{mobileAiOpen ? "Hide assistant" : "Open assistant"}</Button></div>
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.62fr)_minmax(310px,1fr)]">
       <section className="order-last min-w-0 overflow-hidden rounded-xl border border-line bg-surface lg:order-none">
+        {mentor ? <ThreadAiReviewCard review={thread.aiReview} submitting={reviewSubmitting} onRerun={() => void queueReview()} onInsert={() => insertIntoComposer(thread.aiReview?.shortNote ?? "")} /> : null}
         <div className="flex items-center justify-between border-b border-line px-4 py-3 sm:px-5"><div><p className="text-sm font-semibold">Submission &amp; review thread</p><p className="mt-0.5 text-[11px] text-muted">Private between this student and space reviewers</p></div><Badge>{messages.length} loaded</Badge></div>
         <div ref={timelineRef} className="max-h-[58vh] min-h-[320px] space-y-4 overflow-y-auto px-3 py-4 sm:px-5 sm:py-5">
           {hasMore ? <div className="flex justify-center"><Button variant="secondary" className="min-h-9 text-xs" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? <LoaderCircle className="animate-spin" size={14} /> : <RefreshCw size={13} />}{loadingOlder ? "Loading older messages…" : "Load older messages"}</Button></div> : null}
@@ -253,6 +283,26 @@ export function ThreadWorkspace({ repoId, threadId }: { repoId: string; threadId
       <aside className={`${mobileAiOpen ? "order-first block" : "order-first hidden"} min-w-0 lg:order-none lg:block`}><AiPanel repo={repo} thread={thread} mentor={mentor} disabled={closed} onInsertReply={insertIntoComposer} onRefreshMessages={() => refreshMessages().then(() => requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })))} /></aside>
     </div>
   </AppShell>;
+}
+
+function ThreadAiReviewCard({ review, submitting, onRerun, onInsert }: {
+  review: ThreadAiReview | null;
+  submitting: boolean;
+  onRerun: () => void;
+  onInsert: () => void;
+}) {
+  if (!review) {
+    return <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-[#fbfaf6] px-4 py-3.5 sm:px-5"><div className="flex items-center gap-2"><Sparkles size={15} className="text-accent" /><div><p className="text-xs font-semibold">Private AI pre-review</p><p className="mt-0.5 text-[10px] text-muted">Generate a quick rubric-grounded note for reviewers.</p></div></div><Button type="button" variant="secondary" className="min-h-8 text-[11px]" disabled={submitting} onClick={onRerun}>{submitting ? <LoaderCircle size={12} className="animate-spin" /> : <Sparkles size={12} />}{submitting ? "Queueing…" : "Generate Quick AI Review"}</Button></div>;
+  }
+  const active = review.status === "QUEUED" || review.status === "RUNNING";
+  const tone = review.verdict === "CORRECT" ? "green" : review.verdict === "WRONG" ? "rose" : review.status === "FAILED" ? "neutral" : "amber";
+  return <section className={`border-b px-4 py-4 sm:px-5 ${review.verdict === "CORRECT" ? "border-emerald-100 bg-[#f7faf7]" : review.verdict === "WRONG" ? "border-rose-100 bg-[#fff8f7]" : "border-line bg-[#fbfaf6]"}`} aria-label="Private AI pre-review note">
+    <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><Sparkles size={15} className="text-accent" /><h2 className="text-sm font-semibold">AI Pre-Review Note</h2><Badge tone="amber">Private — Hidden from Student</Badge><Badge tone={tone} mono>{active ? <span className="inline-flex items-center gap-1"><LoaderCircle size={10} className="animate-spin" /> REVIEWING</span> : review.status === "FAILED" ? "AI ERROR" : review.verdict ?? review.status}</Badge></div><p className="mt-1 pl-6 text-[10px] text-muted">Updated {timestamp(review.updatedAt)}</p></div><Button type="button" variant="secondary" className="min-h-8 text-[11px]" disabled={submitting} onClick={onRerun}>{submitting ? <LoaderCircle size={12} className="animate-spin" /> : <RefreshCw size={12} />}{submitting ? "Queueing…" : "Re-run Review"}</Button></div>
+    {review.isStale ? <p className="mt-3 flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-950"><CircleAlert size={13} /> New student messages since review.</p> : null}
+    {active ? <p className="mt-3 text-xs text-muted">The private note is being prepared from the task, rubric, and repository references.</p> : review.status === "FAILED" ? <p className="mt-3 text-xs text-rose-800">{review.errorMessage ?? "This pre-review could not be completed."}</p> : <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-ink">{review.shortNote ?? "No review note was returned."}</p>}
+    {review.status === "READY" && review.sources.length > 0 ? <div className="mt-3 flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[10px] font-medium text-muted">Cited sources</span>{review.sources.map((source, index) => <span key={`${source.filename}-${source.pageNumber}-${source.visibility}-${index}`} title={source.filename}><Badge mono><span className="max-w-44 truncate">{source.filename}</span>{source.pageNumber != null ? ` · p.${source.pageNumber}` : ""} · {source.visibility}</Badge></span>)}</div> : null}
+    {review.status === "READY" && review.shortNote ? <Button type="button" variant="quiet" className="mt-3 min-h-8 px-2 text-[11px]" onClick={onInsert}>Insert into Reply</Button> : null}
+  </section>;
 }
 
 function MessageCard({ message, currentUserId, onCopy }: { message: MessageResponse; currentUserId: string; onCopy: () => void }) {

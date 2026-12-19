@@ -1,0 +1,333 @@
+name: margin-prod
+
+x-logging: &json-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    logging: *json-logging
+    depends_on:
+      web:
+        condition: service_healthy
+      api-core:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    environment:
+      MARGIN_DOMAIN: ${MARGIN_DOMAIN:?Set MARGIN_DOMAIN in .env.prod}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env.prod}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - margin-prod-net
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-}
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *json-logging
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - margin-prod-net
+
+  api-core:
+    build:
+      context: ./api-core
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *json-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3-bucket-init:
+        condition: service_completed_successfully
+    environment:
+      API_PORT: "8080"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      PGBOUNCER_HOST: pgbouncer
+      PGBOUNCER_PORT: "5432"
+      MARGIN_MIGRATOR_PASSWORD: ${MARGIN_MIGRATOR_PASSWORD:?Set MARGIN_MIGRATOR_PASSWORD in .env.prod}
+      MARGIN_APP_PASSWORD: ${MARGIN_APP_PASSWORD:?Set MARGIN_APP_PASSWORD in .env.prod}
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-10}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-2}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.prod}
+      JWT_ISSUER: ${JWT_ISSUER:-margin-api}
+      JWT_ACCESS_TTL_SECONDS: ${JWT_ACCESS_TTL_SECONDS:-900}
+      REFRESH_TTL_DAYS: ${REFRESH_TTL_DAYS:-14}
+      REFRESH_COOKIE_NAME: ${REFRESH_COOKIE_NAME:-margin_refresh_token}
+      COOKIE_SECURE: "true"
+      REFRESH_COOKIE_SAME_SITE: ${REFRESH_COOKIE_SAME_SITE:-Lax}
+      CORS_ALLOWED_ORIGINS: https://${MARGIN_DOMAIN:?Set MARGIN_DOMAIN in .env.prod}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_INGESTION_QUEUE: ${REDIS_INGESTION_QUEUE:-margin:ingestion:queue}
+      MARGIN_TRIAGE_QUEUE: ${MARGIN_TRIAGE_QUEUE:-margin:triage:queue}
+      S3_ENDPOINT: http://rustfs:9000
+      S3_PUBLIC_ENDPOINT: https://s3.${MARGIN_DOMAIN:?Set MARGIN_DOMAIN in .env.prod}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-margin-uploads}
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY in .env.prod}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY in .env.prod}
+      AI_WORKER_URL: http://ai-worker:8001
+      AI_INTERNAL_SECRET: ${AI_INTERNAL_SECRET:?Set AI_INTERNAL_SECRET in .env.prod}
+      AI_CONNECT_TIMEOUT_MS: ${AI_CONNECT_TIMEOUT_MS:-3000}
+      AI_STREAM_TIMEOUT_MS: ${AI_STREAM_TIMEOUT_MS:-60000}
+      AI_RATE_LIMIT_ENABLED: ${AI_RATE_LIMIT_ENABLED:-true}
+      AI_RATE_LIMIT_CAPACITY: ${AI_RATE_LIMIT_CAPACITY:-20}
+      AI_RATE_LIMIT_WINDOW_SECONDS: ${AI_RATE_LIMIT_WINDOW_SECONDS:-60}
+      OTEL_TRACING_SAMPLE_RATE: ${OTEL_TRACING_SAMPLE_RATE:-0.1}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://127.0.0.1:4318}
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8080/actuator/health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks:
+      - margin-prod-net
+
+  ai-worker:
+    build:
+      context: ./ai-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *json-logging
+    depends_on:
+      api-core:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3-bucket-init:
+        condition: service_completed_successfully
+    environment:
+      AI_WORKER_PORT: "8001"
+      PGBOUNCER_HOST: pgbouncer
+      PGBOUNCER_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+      MARGIN_APP_PASSWORD: ${MARGIN_APP_PASSWORD:?Set MARGIN_APP_PASSWORD in .env.prod}
+      AI_DB_POOL_MIN: ${AI_DB_POOL_MIN:-2}
+      AI_DB_POOL_MAX: ${AI_DB_POOL_MAX:-8}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_INGESTION_QUEUE: ${REDIS_INGESTION_QUEUE:-margin:ingestion:queue}
+      REDIS_INGESTION_DLQ: ${REDIS_INGESTION_DLQ:-margin:ingestion:dlq}
+      MARGIN_TRIAGE_QUEUE: ${MARGIN_TRIAGE_QUEUE:-margin:triage:queue}
+      MARGIN_TRIAGE_DLQ: ${MARGIN_TRIAGE_DLQ:-margin:triage:dlq}
+      INGESTION_MAX_RETRIES: ${INGESTION_MAX_RETRIES:-3}
+      TRIAGE_MAX_RETRIES: ${TRIAGE_MAX_RETRIES:-3}
+      TRIAGE_WORKER_CONCURRENCY: ${TRIAGE_WORKER_CONCURRENCY:-3}
+      S3_ENDPOINT: http://rustfs:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-margin-uploads}
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY in .env.prod}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY in .env.prod}
+      AI_INTERNAL_SECRET: ${AI_INTERNAL_SECRET:?Set AI_INTERNAL_SECRET in .env.prod}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-gemini}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
+      MOCK_LLM: ${MOCK_LLM:-false}
+      MOCK_LLM_LATENCY_MS: ${MOCK_LLM_LATENCY_MS:-150}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env.prod}
+      GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-3.5-flash-lite}
+      ENABLE_INGESTION_WORKER: ${ENABLE_INGESTION_WORKER:-true}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://127.0.0.1:4318}
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks:
+      - margin-prod-net
+
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg18
+    restart: unless-stopped
+    mem_limit: 768m
+    shm_size: 256m
+    logging: *json-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}
+      MARGIN_MIGRATOR_PASSWORD: ${MARGIN_MIGRATOR_PASSWORD:?Set MARGIN_MIGRATOR_PASSWORD in .env.prod}
+      MARGIN_APP_PASSWORD: ${MARGIN_APP_PASSWORD:?Set MARGIN_APP_PASSWORD in .env.prod}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - margin-prod-net
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    restart: unless-stopped
+    mem_limit: 96m
+    logging: *json-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+      DB_USER: margin_app
+      DB_PASSWORD: ${MARGIN_APP_PASSWORD:?Set MARGIN_APP_PASSWORD in .env.prod}
+      AUTH_USER: margin_app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "200"
+      DEFAULT_POOL_SIZE: "20"
+      RESERVE_POOL_SIZE: "5"
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "margin_app", "-d", "${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - margin-prod-net
+
+  redis:
+    image: redis:8.10-trixie
+    restart: unless-stopped
+    mem_limit: 320m
+    logging: *json-logging
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - margin-prod-net
+
+  rustfs-init:
+    image: alpine:3.21
+    user: "0:0"
+    command: ["sh", "-ec", "chown -R 10001:10001 /data"]
+    volumes:
+      - rustfs_data:/data
+    mem_limit: 64m
+    logging: *json-logging
+    restart: "no"
+    networks:
+      - margin-prod-net
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7-glibc
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *json-logging
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY in .env.prod}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY in .env.prod}
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - rustfs_data:/data
+    expose:
+      - "9000"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:9000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - margin-prod-net
+
+  s3-bucket-init:
+    image: amazon/aws-cli:2.24.0
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        aws configure set default.s3.addressing_style path
+        until aws --endpoint-url "$${S3_ENDPOINT}" s3api head-bucket --bucket "$${S3_BUCKET}" >/dev/null 2>&1; do
+          if aws --endpoint-url "$${S3_ENDPOINT}" s3api create-bucket --bucket "$${S3_BUCKET}"; then
+            break
+          fi
+          sleep 2
+        done
+        aws --endpoint-url "$${S3_ENDPOINT}" s3api put-bucket-cors --bucket "$${S3_BUCKET}" --cors-configuration "{\"CORSRules\":[{\"AllowedOrigins\":[\"https://$${MARGIN_DOMAIN}\"],\"AllowedMethods\":[\"PUT\",\"GET\",\"HEAD\"],\"AllowedHeaders\":[\"*\"],\"ExposeHeaders\":[\"ETag\"],\"MaxAgeSeconds\":3000}]}"
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY in .env.prod}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY in .env.prod}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      AWS_EC2_METADATA_DISABLED: "true"
+      S3_ENDPOINT: http://rustfs:9000
+      S3_BUCKET: ${S3_BUCKET:-margin-uploads}
+      MARGIN_DOMAIN: ${MARGIN_DOMAIN:?Set MARGIN_DOMAIN in .env.prod}
+    mem_limit: 128m
+    logging: *json-logging
+    restart: "no"
+    networks:
+      - margin-prod-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  rustfs_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  margin-prod-net:
+    driver: bridge

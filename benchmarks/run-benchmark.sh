@@ -114,10 +114,13 @@ summary_path = Path(os.environ["SUMMARY_PATH"])
 summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
 metrics = summary.get("metrics", {})
 
-def metric(name: str, key: str) -> float | None:
+def metric(name: str, *keys: str) -> float | None:
     values = metrics.get(name, {}).get("values", {})
-    value = values.get(key)
-    return round(float(value), 2) if isinstance(value, (int, float)) else None
+    for key in keys:
+        value = values.get(key)
+        if isinstance(value, (int, float)):
+            return round(float(value), 4)
+    return None
 
 report = {
     "hikari": {
@@ -130,11 +133,17 @@ report = {
     "k6": {
         "coreReadLatencyP50Ms": metric("core_read_latency_ms", "med"),
         "coreReadLatencyP95Ms": metric("core_read_latency_ms", "p(95)"),
+        "coreReadLatencyP99Ms": metric("core_read_latency_ms", "p(99)"),
+        "coreReadLatencyAvgMs": metric("core_read_latency_ms", "avg"),
         "coreWriteLatencyP50Ms": metric("core_write_latency_ms", "med"),
         "coreWriteLatencyP95Ms": metric("core_write_latency_ms", "p(95)"),
+        "coreWriteLatencyP99Ms": metric("core_write_latency_ms", "p(99)"),
+        "coreWriteLatencyAvgMs": metric("core_write_latency_ms", "avg"),
         "aiStreamDurationP50Ms": metric("ai_stream_duration_ms", "med"),
         "aiStreamDurationP95Ms": metric("ai_stream_duration_ms", "p(95)"),
-        "httpRequestFailureRate": metric("http_req_failed", "rate"),
+        "aiStreamDurationP99Ms": metric("ai_stream_duration_ms", "p(99)"),
+        "aiStreamDurationAvgMs": metric("ai_stream_duration_ms", "avg"),
+        "httpRequestFailureRate": metric("http_req_failed", "rate", "value"),
     },
 }
 Path(os.environ["REPORT_PATH"]).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

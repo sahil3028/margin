@@ -29,6 +29,7 @@ export const options = {
       gracefulStop: '10s',
     },
   },
+  summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
   thresholds: {
     http_req_failed: ['rate<0.01'],
     core_read_latency_ms: ['p(95)<200'],

@@ -15,6 +15,7 @@ import pytest
 from app.api import create_app
 from app.config import Settings
 from app.db import set_rls_context
+from app.triage import PermanentTriageError, TriageJob
 from dotenv import dotenv_values
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
@@ -282,6 +283,50 @@ async def test_live_ingestion_rls_hybrid_search_sse_and_dlq() -> None:
             assert chunk_stats["embedding_dimensions"] == 384
             assert ready_document["ingestion_status"] == "READY"
             assert ready_document["page_count"] == 1
+
+            async with runtime.pool.connection() as conn, conn.transaction():
+                await set_rls_context(conn, str(owner_id))
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        """
+                        INSERT INTO thread_ai_reviews (thread_id, repo_id, status, requested_by)
+                        VALUES (%s, %s, 'QUEUED', %s)
+                        """,
+                        (str(thread_id), str(repo_id), str(owner_id)),
+                    )
+            await runtime.triage_worker.process_job(
+                TriageJob(repoId=repo_id, threadId=thread_id, requestedBy=owner_id)
+            )
+            async with runtime.pool.connection() as conn, conn.transaction():
+                await set_rls_context(conn, str(owner_id))
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        """
+                        SELECT status, verdict, short_note, reviewed_message_id, sources_json
+                        FROM thread_ai_reviews WHERE thread_id = %s
+                        """,
+                        (str(thread_id),),
+                    )
+                    triage_review = await cursor.fetchone()
+            assert triage_review["status"] == "READY"
+            assert triage_review["verdict"] in {"CORRECT", "WRONG"}
+            assert triage_review["short_note"]
+            assert triage_review["reviewed_message_id"] is not None
+            assert isinstance(triage_review["sources_json"], list)
+
+            async with runtime.pool.connection() as conn, conn.transaction():
+                await set_rls_context(conn, str(student_id))
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        "SELECT count(*) AS visible FROM thread_ai_reviews WHERE thread_id = %s",
+                        (str(thread_id),),
+                    )
+                    hidden_rows = await cursor.fetchone()
+            assert hidden_rows["visible"] == 0
+            with pytest.raises(PermanentTriageError, match="not a repository reviewer"):
+                await runtime.triage_worker._phase_one_context(
+                    TriageJob(repoId=repo_id, threadId=thread_id, requestedBy=student_id)
+                )
 
             transport = httpx.ASGITransport(app=application)
             async with httpx.AsyncClient(transport=transport, base_url="http://ai-worker.test") as client:

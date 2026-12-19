@@ -64,6 +64,7 @@ info:
 margin:
   redis:
     ingestion-queue: ${REDIS_INGESTION_QUEUE:margin:ingestion:queue}
+    triage-queue: ${MARGIN_TRIAGE_QUEUE:margin:triage:queue}
   ai:
     base-url: ${AI_WORKER_URL:http://127.0.0.1:8001}
     internal-secret: ${AI_INTERNAL_SECRET:}

@@ -68,6 +68,7 @@ export interface ThreadSummary {
   status: ThreadStatus;
   lastMessageAt: string;
   messageCount: number;
+  aiReview: ThreadAiReview | null;
 }
 
 export interface ThreadResponse {
@@ -81,6 +82,31 @@ export interface ThreadResponse {
   lastMessageAt: string;
   createdAt: string;
   updatedAt: string;
+  aiReview: ThreadAiReview | null;
+}
+
+export type ThreadAiReviewStatus = "QUEUED" | "RUNNING" | "READY" | "FAILED";
+export type ThreadAiReviewVerdict = "CORRECT" | "WRONG";
+
+export interface ThreadAiReviewSource {
+  filename: string;
+  pageNumber: number | null;
+  visibility: DocumentVisibility;
+}
+
+export interface ThreadAiReview {
+  status: ThreadAiReviewStatus;
+  verdict: ThreadAiReviewVerdict | null;
+  shortNote: string | null;
+  sources: ThreadAiReviewSource[];
+  updatedAt: string;
+  errorMessage: string | null;
+  isStale: boolean;
+}
+
+export interface QueuedAiReviewResponse {
+  queuedCount: number;
+  threadIds: string[];
 }
 
 export interface AttachmentSummary {

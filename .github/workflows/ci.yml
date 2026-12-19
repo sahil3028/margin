@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  api-core-test:
+    name: api-core tests
+    runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      AI_INTERNAL_SECRET: ci-only-internal-secret
+      S3_ACCESS_KEY: ci-only-access
+      S3_SECRET_KEY: ci-only-object-storage-secret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: api-core/pom.xml
+      - name: Run API integration tests
+        working-directory: api-core
+        run: ./mvnw -B -ntp test
+
+  ai-worker-test:
+    name: ai-worker checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: ai-worker/uv.lock
+          python-version: "3.14"
+      - name: Install locked dependencies
+        working-directory: ai-worker
+        run: uv sync --frozen
+      - name: Start PostgreSQL, PgBouncer, Redis, and RustFS
+        run: make infra-up && docker compose wait s3-bucket-init && make verify-infra
+      - name: Lint, type-check, and test
+        working-directory: ai-worker
+        run: |
+          uv run ruff check .
+          uv run mypy app
+          uv run pytest -v
+      - name: Stop integration infrastructure
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+
+  web-build:
+    name: web checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked dependencies
+        working-directory: web
+        run: npm ci
+      - name: Type-check, lint, and build
+        working-directory: web
+        env:
+          NEXT_PUBLIC_API_BASE_URL: ""
+        run: |
+          npx tsc --noEmit
+          npm run lint
+          npm run build
+
+  security-gates:
+    name: security gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # v3 uses the supported Node 24 action runtime; v2 was removed from hosted runners.
+      - name: Scan commit history and worktree for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - name: Semgrep SAST
+        uses: docker://semgrep/semgrep:1.190.0
+        with:
+          args: scan --error --metrics=off --config p/java --config p/python --config p/typescript --config p/security-audit .
+      - name: Trivy filesystem vulnerability and misconfiguration scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          version: v0.77.0
+          scanners: vuln,misconfig
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-dirs: api-core/target,ai-worker/.venv,ai-worker/.mypy_cache,ai-worker/.pytest_cache,ai-worker/.ruff_cache,web/node_modules,web/.next,.git
