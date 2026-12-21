@@ -104,9 +104,14 @@ class GeminiEmbeddingProvider:
             return []
         for attempt in range(4):
             try:
+                from google.genai import types
+                
                 response = await self._client.aio.models.embed_content(
                     model=self._settings.gemini_embedding_model,
-                    contents=list(texts),
+                    contents=[
+                        types.Content(parts=[types.Part.from_text(text=t)])
+                        for t in texts
+                    ],
                     config={"output_dimensionality": VECTOR_DIM},
                 )
                 embeddings = getattr(response, "embeddings", None) or []
